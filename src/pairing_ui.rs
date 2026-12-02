@@ -8,7 +8,9 @@ pub struct ActivityLog(std::sync::Mutex<std::collections::VecDeque<String>>);
 
 impl ActivityLog {
     pub fn record(&self, message: String) {
-        eprintln!("{message}");
+        use std::io::Write;
+        // A graphical launch can detach its console while the host is running.
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
         let mut lines = self.0.lock().unwrap_or_else(|error| error.into_inner());
         if lines.len() == 80 {
             lines.pop_front();

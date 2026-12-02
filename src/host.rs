@@ -1092,7 +1092,7 @@ pub async fn run_with_ui(
                         state.access.set_enabled(false);
                         ui_events = None;
                         ui = None;
-                        eprintln!("Pairing window closed unexpectedly; IP access requests disabled.");
+                        state.activity.record("Pairing window closed unexpectedly; IP access requests disabled.".into());
                     }
                 }
             },

@@ -122,7 +122,12 @@ impl Drop for FirewallGuard {
                 .creation_flags(0x08000000)
                 .output();
             if !matches!(result, Ok(output) if output.status.success()) {
-                eprintln!("Could not remove firewall rule {}.", self.name);
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Could not remove firewall rule {}.",
+                    self.name
+                );
             }
         }
     }
