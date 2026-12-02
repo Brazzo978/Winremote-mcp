@@ -1,5 +1,7 @@
 # Guida rapida
 
+Per Hermes Agent su Linux o Windows, segui [Collegare un PC Windows a Hermes tramite QR](hermes.md).
+
 Winremote-mcp collega due PC Windows: il **PC controllato**, su cui lavori a distanza, e il **PC dell'agente**, su cui gira Codex. Copia **lo stesso EXE** su entrambi, per esempio in C:\Tools\Winremote-mcp\winremote-mcp.exe. La release scaricabile 0.6.0 include QR e approvazione locale; aggiorna entrambi i PC alla stessa versione. La compatibilità dei nuovi percorsi con Windows 7 e Server 2012 R2 effettivi resta da verificare. Le due macchine devono potersi raggiungere in rete; sul PC controllato serve una sessione interattiva per la finestra di consenso e per screenshot/input.
 
 ## 1. Avvia il PC controllato

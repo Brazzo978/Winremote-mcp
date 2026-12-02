@@ -8,6 +8,8 @@ Bridge Rust portabile per esporre temporaneamente una macchina Windows a Codex o
 
 ## Download e avvio rapido
 
+**Usi Hermes Agent?** Segui il [tutorial per collegare un PC Windows tramite QR](docs/hermes.md). Include il client per Hermes su Linux o Windows, la skill installabile e un primo controllo da chiedere in chat.
+
 Scarica [v0.6.0](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.0), con finestra QR e approvazione locale. Aggiorna sia host sia client MCP e riavvia il client per caricare i 21 strumenti. La release include EXE portabile, pacchetto ZIP con guide, licenza, configurazioni di esempio e checksum SHA-256.
 
 1. Copia l'EXE sul PC Windows da controllare, avvialo e conferma UAC. Con la 0.6.0 lascia aperte console e finestra QR.
