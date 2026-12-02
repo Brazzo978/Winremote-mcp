@@ -34,7 +34,7 @@ Il binario portabile distribuito nella 0.5.1 è compilato per `x86_64-win7-windo
 | Windows 8/8.1 / Server 2012/2012 R2 | Build dedicata, prova sul sistema da completare | Disabilitati |
 | Windows 10 da 1607 / Server 2016 e successivi | Verificati su Windows moderno | Disponibili con sessione interattiva sbloccata |
 
-`windows_info` riporta `desktop_supported`, `desktop_unavailable_reason` e le sole capacità disponibili per il sistema. Il catalogo MCP del sorgente 0.6.1 ha 22 strumenti. Su un host legacy, le chiamate desktop restituiscono un errore esplicito e gli strumenti per comandi/file continuano a essere disponibili; la finestra QR e consenso è separata dalle capacità di screenshot/input remoto.
+`windows_info` riporta `desktop_supported`, `desktop_unavailable_reason` e le sole capacità disponibili per il sistema. Il catalogo MCP del sorgente 0.6.1 ha 25 strumenti. Su un host legacy, le chiamate desktop restituiscono un errore esplicito e gli strumenti per comandi/file continuano a essere disponibili; la finestra QR e consenso è separata dalle capacità di screenshot/input remoto.
 
 Le API desktop moderne sono risolte a runtime: la loro assenza non impedisce il caricamento dell'EXE. La CI controlla anche gli import della build Windows 7 per rilevare dipendenze statiche incompatibili. Questi controlli non sostituiscono una prova sul sistema operativo di destinazione. Vedi [compatibilità e build legacy](docs/compatibility.md).
 
@@ -193,6 +193,22 @@ Lo strumento `desktop_screenshot` cattura ciò che è visibile sul desktop virtu
 
 Per usare i nuovi strumenti 0.6.0 aggiorna host e client MCP, poi riavvia il processo MCP per ricaricare il catalogo. Un EXE client già in esecuzione può impedire di sovrascrivere il file: arresta quel processo prima dell'aggiornamento. Il pairing breve resta invariato.
 
+## Cua Driver integrato
+
+Su Windows moderno puoi affiancare Cua Driver al motore desktop Winremote. Avvia `winremote-mcp.exe` della build con Cua sul PC controllato. Winremote estrae e verifica Cua Driver 0.72.0 in una directory temporanea privata e lo avvia automaticamente su stdio. Se il driver manca o non parte, l'host usa il motore Winremote. La build con Cua include le licenze, consultabili con `cua-notices`. [Release Cua Driver](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.72.0).
+
+Usa la build aggiornata anche per il client MCP e verifica `desktop_backends` con `windows_info`. Il primo elemento indica il motore preferito. Se compare `cua`, puoi usare questi strumenti.
+
+| Strumento | Argomenti |
+|---|---|
+| `desktop_windows` | `pid` opzionale. Restituisce PID e ID delle finestre visibili, comprese quelle coperte |
+| `desktop_window_snapshot` | `pid`, `window_id`, `include_screenshot` opzionale. Restituisce l'albero di accessibilità, il riferimento `snapshot` e, se disponibile e richiesta, l'immagine della finestra |
+| `desktop_window_invoke` | `snapshot`, `element` numerato nell'albero. Invia un'azione in background e consuma il riferimento |
+
+Lo snapshot più recente vale per una singola azione. Osserva di nuovo la finestra per verificare l'effetto. Se Cua manca o l'app rifiuta l'azione, puoi usare il motore Winremote con `desktop_screenshot`, `desktop_read_text` e input in primo piano. Prendi un nuovo screenshot del desktop prima di usare coordinate globali. Il supporto alle azioni in background dipende dall'applicazione e dal controllo selezionato. Per la prova locale esegui `python tests/cua_smoke.py --exe PERCORSO_AL_FILE/winremote-mcp.exe` in una sessione Windows interattiva.
+
+Per compilare una build con Cua, estrai lo ZIP ufficiale completo della 0.72.0 per l'architettura Windows di destinazione (x64 o ARM64). Imposta `WINREMOTE_CUA_PAYLOAD_DIR` sulla directory che contiene gli EXE e le licenze, quindi esegui `cargo build --release --locked` per quel target. Le build legacy e quelle senza la variabile usano il motore Winremote.
+
 ## Input desktop
 
 I cinque strumenti di input usano SendInput di Windows nella sessione del bridge. L'agente puo osservare lo screenshot, inviare un'azione e acquisire un nuovo screenshot per controllarne l'effetto. La risposta `sent_inputs` conferma quanti eventi Windows ha inserito; non prova che l'applicazione li abbia elaborati o che il lavoro sia riuscito.
@@ -205,7 +221,7 @@ I cinque strumenti di input usano SendInput di Windows nella sessione del bridge
 
 `desktop_key` invia una combinazione completa, premendo i modificatori e rilasciando i tasti al termine. Esempi: `{"keys":["CTRL","A"]}`, `{"keys":["ALT","F4"]}`, `{"keys":["ENTER"]}`. I modificatori CTRL/ALT/SHIFT/WIN sono distinti e precedono esattamente un tasto; sono accettati nomi comuni come Enter, Escape, Tab, Backspace, Delete, frecce, Home, End, PageUp, PageDown, Space, Insert, F1-F24, A-Z e 0-9.
 
-Gli input richiedono il desktop Default interattivo sbloccato. Non commutano desktop e non interagiscono con lock screen, Sessione 0 o desktop UAC protetto. La destinazione dipende da focus e posizione del puntatore; questa versione non seleziona una finestra tramite handle o accessibilita. Evita input contemporanei dell'utente; modificatori o pulsanti gia premuti possono far rifiutare l'operazione. Windows applica inoltre UIPI: input verso processi di integrita superiore possono essere bloccati. Vedi la [documentazione Microsoft di SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).
+Gli input richiedono il desktop Default interattivo sbloccato. Non commutano desktop e non interagiscono con lock screen, Sessione 0 o desktop UAC protetto. La destinazione dipende da focus e posizione del puntatore; per selezionare una finestra e agire tramite accessibilità, usa gli strumenti Cua quando disponibili. Evita input contemporanei dell'utente; modificatori o pulsanti gia premuti possono far rifiutare l'operazione. Windows applica inoltre UIPI: input verso processi di integrita superiore possono essere bloccati. Vedi la [documentazione Microsoft di SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).
 
 Non sono implementati drag, pressione persistente di tasti/pulsanti o UI Automation. Il consenso per una nuova sessione resta l'avvio locale del bridge e il pairing temporaneo.
 

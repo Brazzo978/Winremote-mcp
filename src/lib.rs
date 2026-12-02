@@ -7,6 +7,7 @@ pub mod protocol;
 
 pub mod pairing;
 
+mod cua;
 pub mod desktop;
 
 pub mod fileshare;

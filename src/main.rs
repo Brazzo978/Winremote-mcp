@@ -20,6 +20,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Print the license and third-party notices for the bundled Cua Driver.
+    #[cfg(winremote_cua_embedded)]
+    CuaNotices,
     /// Run on the Windows machine being controlled; inherits this process's privileges.
     Host {
         /// A concrete local IP address. Launch without arguments for automatic LAN selection and UAC.
@@ -87,6 +90,12 @@ async fn main() {
 async fn run() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     match Cli::parse().command {
+        #[cfg(winremote_cua_embedded)]
+        Some(Commands::CuaNotices) => print!(concat!(
+            include_str!(concat!(env!("OUT_DIR"), "/cua-LICENSE")),
+            "\n",
+            include_str!(concat!(env!("OUT_DIR"), "/cua-THIRD_PARTY_NOTICES.md"))
+        )),
         Some(Commands::Host {
             bind,
             port,

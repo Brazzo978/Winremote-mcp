@@ -4,13 +4,14 @@ use crate::fileshare;
 use crate::pairing::{self, Challenge, ChallengeRequest, FinishRequest};
 use crate::platform;
 use crate::protocol::{
-    Connection, DesktopClickRequest, DesktopInputResult, DesktopKeyRequest, DesktopPointRequest,
-    DesktopScrollRequest, DesktopTextMode, DesktopTextRequest, DesktopTypeRequest,
-    DirectoryCreateRequest, DirectoryEntry, ExecuteRequest, ExecuteResult, FileCopyRequest,
-    FileMoveRequest, FileStatResult, PathRequest, ReadChunkRequest, ReadFileResult,
-    ScreenshotRequest, ScreenshotResult, TransferResult, UploadAbortRequest, UploadBeginRequest,
-    UploadBeginResult, UploadChunkQuery, UploadCommitRequest, WriteFileRequest, MAX_FILE_BYTES,
-    MAX_OUTPUT_BYTES, MAX_REQUEST_BYTES, MAX_TIMEOUT_SECS, MAX_TRANSFER_CHUNK_BYTES,
+    Connection, CuaRequest, CuaResult, DesktopClickRequest, DesktopInputResult, DesktopKeyRequest,
+    DesktopPointRequest, DesktopScrollRequest, DesktopTextMode, DesktopTextRequest,
+    DesktopTypeRequest, DirectoryCreateRequest, DirectoryEntry, ExecuteRequest, ExecuteResult,
+    FileCopyRequest, FileMoveRequest, FileStatResult, PathRequest, ReadChunkRequest,
+    ReadFileResult, ScreenshotRequest, ScreenshotResult, TransferResult, UploadAbortRequest,
+    UploadBeginRequest, UploadBeginResult, UploadChunkQuery, UploadCommitRequest, WriteFileRequest,
+    MAX_FILE_BYTES, MAX_OUTPUT_BYTES, MAX_REQUEST_BYTES, MAX_TIMEOUT_SECS,
+    MAX_TRANSFER_CHUNK_BYTES,
 };
 use crate::{access, pairing_ui};
 use anyhow::{Context, Result};
@@ -69,6 +70,7 @@ struct HostState {
     expires_unix: u64,
     deadline: Instant,
     shell: PathBuf,
+    cua: crate::cua::Backend,
     elevated: bool,
     semaphore: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
@@ -329,6 +331,7 @@ struct Info {
     shell: String,
     capabilities: Vec<&'static str>,
     desktop_supported: bool,
+    desktop_backends: Vec<&'static str>,
     desktop_unavailable_reason: Option<&'static str>,
     expires_unix: u64,
     native_exit_semantics: &'static str,
@@ -361,10 +364,23 @@ fn capabilities(desktop_supported: bool) -> Vec<&'static str> {
 }
 async fn info(State(state): State<Arc<HostState>>) -> Json<Info> {
     let desktop_supported = crate::desktop::is_supported();
+    let mut capabilities = capabilities(desktop_supported);
+    let mut desktop_backends = Vec::new();
+    if desktop_supported {
+        desktop_backends.push("winremote");
+    }
+    if state.cua.ready() {
+        desktop_backends.insert(0, "cua");
+        capabilities.extend([
+            "desktop.windows",
+            "desktop.window-snapshot",
+            "desktop.window-invoke",
+        ]);
+    }
     Json(Info {
         user: platform::effective_user(), elevated: state.elevated, os: "Windows",
         shell: state.shell.to_string_lossy().into_owned(),
-        capabilities: capabilities(desktop_supported), desktop_supported,
+        capabilities, desktop_supported, desktop_backends,
         desktop_unavailable_reason: (!desktop_supported).then_some(crate::desktop::UNAVAILABLE_REASON),
         expires_unix: state.expires_unix,
         native_exit_semantics: "The final native process exit code is propagated; terminating PowerShell errors exit 1.",
@@ -625,6 +641,37 @@ async fn desktop_text(
             _ = tokio::time::sleep_until(state.deadline.into()) => Err(ApiError(StatusCode::GONE, "invitation expired".into())),
         }
     }
+}
+
+async fn cua_operation(
+    State(state): State<Arc<HostState>>,
+    Json(request): Json<CuaRequest>,
+) -> Result<Json<CuaResult>, ApiError> {
+    if !request.valid() {
+        return Err(bad("invalid Cua arguments"));
+    }
+    if !state.cua.ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cua is unavailable".into(),
+        ));
+    }
+    let _permit = state.operation().await?;
+    let mut shutdown = state.shutdown.subscribe();
+    if state.expired() {
+        return Err(ApiError(StatusCode::GONE, "invitation expired".into()));
+    }
+    let result = tokio::select! {
+        result = state.cua.call(request) => result,
+        _ = tokio::time::sleep_until(state.deadline.into()) => return Err(ApiError(StatusCode::GONE, "invitation expired".into())),
+        _ = shutdown.changed() => return Err(ApiError(StatusCode::GONE, "host is shutting down".into())),
+    };
+    if state.expired() {
+        return Err(ApiError(StatusCode::GONE, "invitation expired".into()));
+    }
+    result
+        .map(Json)
+        .map_err(|error| ApiError(StatusCode::CONFLICT, error.to_string()))
 }
 
 async fn screenshot(
@@ -910,6 +957,7 @@ fn router(state: Arc<HostState>) -> Router {
         .route("/v1/files/move", post(fs_move))
         .route("/v1/files/mkdir", post(fs_mkdir))
         .route("/v1/desktop/screenshot", post(screenshot))
+        .route("/v1/desktop/cua", post(cua_operation))
         .route("/v1/desktop/read-text", post(desktop_text))
         .route("/v1/desktop/move", post(desktop_move))
         .route("/v1/desktop/click", post(desktop_click))
@@ -976,6 +1024,10 @@ pub async fn run_with_ui(
         key.serialize_pem().into_bytes(),
     )
     .await?;
+    let (cua, cua_start_error) = match crate::cua::Backend::automatic().await {
+        Ok(cua) => (cua, None),
+        Err(error) => (crate::cua::Backend::default(), Some(error)),
+    };
     let expires_unix = unix_now()
         .checked_add(ttl_secs)
         .context("expiration overflow")?;
@@ -1011,10 +1063,22 @@ pub async fn run_with_ui(
         expires_unix,
         deadline,
         shell,
+        cua,
         elevated,
         semaphore: Arc::new(Semaphore::new(1)),
         shutdown: shutdown_tx,
     });
+    if let Some(error) = cua_start_error {
+        state
+            .activity
+            .record("Cua Driver non disponibile. Motore Winremote attivo.".into());
+        eprintln!("Cua Driver startup failed; using Winremote desktop tools: {error:#}");
+    } else if state.cua.ready() {
+        state
+            .activity
+            .record("Motore desktop: Cua Driver (fallback Winremote).".into());
+        eprintln!("Desktop backend: Cua Driver (Winremote fallback).");
+    }
     let cleanup_uploads = state.uploads.clone();
     let console_state = state.clone();
     let mut cleanup_shutdown = state.shutdown.subscribe();
@@ -1112,6 +1176,7 @@ pub async fn run_with_ui(
         window.close();
     }
     state.shutdown.send_replace(true);
+    state.cua.stop().await;
     let _ = cleanup_task.await;
     state.uploads.abort_all();
     outcome?;
@@ -1437,6 +1502,7 @@ mod tests {
             },
             deadline: Instant::now() + Duration::from_secs(if expired { 0 } else { 60 }),
             shell: PathBuf::new(),
+            cua: crate::cua::Backend::default(),
             elevated: false,
             semaphore: Arc::new(Semaphore::new(1)),
             shutdown,

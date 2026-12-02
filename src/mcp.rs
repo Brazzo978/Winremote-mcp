@@ -14,11 +14,11 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::{
-    DesktopClickRequest, DesktopInputResult, DesktopKeyRequest, DesktopPointRequest,
-    DesktopScrollRequest, DesktopTextRequest, DesktopTypeRequest, DirectoryCreateRequest,
-    ExecuteRequest, ExecuteResult, FileCopyRequest, FileMoveRequest, PathRequest,
-    ScreenshotRequest, ScreenshotResult, WriteFileRequest, MAX_REQUEST_BYTES, MAX_SCREENSHOT_BYTES,
-    MAX_SCREENSHOT_PIXELS,
+    validate_cua_image, CuaRequest, CuaResult, DesktopClickRequest, DesktopInputResult,
+    DesktopKeyRequest, DesktopPointRequest, DesktopScrollRequest, DesktopTextRequest,
+    DesktopTypeRequest, DirectoryCreateRequest, ExecuteRequest, ExecuteResult, FileCopyRequest,
+    FileMoveRequest, PathRequest, ScreenshotRequest, ScreenshotResult, WriteFileRequest,
+    MAX_CUA_RESPONSE_BYTES, MAX_REQUEST_BYTES, MAX_SCREENSHOT_BYTES, MAX_SCREENSHOT_PIXELS,
 };
 use crate::{
     access_client::{AccessClient, ClientPoll, PendingAccess},
@@ -244,10 +244,25 @@ fn tools_list() -> Vec<Value> {
         })),
         tool(
             "windows_info",
-            "Get Windows host information and capabilities",
+            "Get Windows host information and capabilities. desktop_backends lists the preferred backend first. Prefer Cua for GUI tasks when listed. Use Winremote for foreground input after a fresh observation if Cua cannot perform an action.",
             json!({
                 "type":"object", "properties":{}, "required":[], "additionalProperties":false
             }),
+        ),
+        tool(
+            "desktop_windows",
+            "List on-screen Windows app windows when windows_info reports Cua. Optional pid narrows the list. If Cua is unavailable, desktop_screenshot provides a fresh view of the visible desktop.",
+            json!({"type":"object","properties":{"pid":{"type":"integer","minimum":1}},"additionalProperties":false}),
+        ),
+        tool(
+            "desktop_window_snapshot",
+            "Read a specific Windows app window with Cua. Returns the accessibility tree and optionally a window image. Use pid and window_id from desktop_windows. The newest snapshot can authorize one background invocation by numbered element.",
+            json!({"type":"object","properties":{"pid":{"type":"integer","minimum":1},"window_id":{"type":"integer","minimum":1},"include_screenshot":{"type":"boolean","default":false}},"required":["pid","window_id"],"additionalProperties":false}),
+        ),
+        tool(
+            "desktop_window_invoke",
+            "Invoke one numbered element from the latest Cua window snapshot in the background. Take a new snapshot to verify the effect before retrying or using foreground input. If Cua is unavailable, observe the foreground desktop with desktop_screenshot before using desktop_click.",
+            json!({"type":"object","properties":{"snapshot":{"type":"string","pattern":"^[0-9a-f]{32}$"},"element":{"type":"integer","minimum":0,"maximum":149}},"required":["snapshot","element"],"additionalProperties":false}),
         ),
         tool(
             "desktop_read_text",
@@ -610,6 +625,7 @@ async fn invoke_tool(
     }
     enum Operation {
         Info,
+        Cua(CuaRequest),
         Screenshot(ScreenshotRequest),
         DesktopText(DesktopTextRequest),
         DesktopMove(DesktopPointRequest),
@@ -630,6 +646,26 @@ async fn invoke_tool(
         "windows_info" => {
             let _: EmptyArguments = parse_args(arguments)?;
             Operation::Info
+        }
+        "desktop_windows" | "desktop_window_snapshot" | "desktop_window_invoke" => {
+            let mut arguments = arguments;
+            let fields = arguments
+                .as_object_mut()
+                .ok_or(ToolFailure::InvalidArguments)?;
+            if fields.contains_key("operation") {
+                return Err(ToolFailure::InvalidArguments);
+            }
+            let operation = match name {
+                "desktop_windows" => "windows",
+                "desktop_window_snapshot" => "snapshot",
+                _ => "invoke",
+            };
+            fields.insert("operation".into(), json!(operation));
+            let request: CuaRequest = parse_args(arguments)?;
+            if !request.valid() {
+                return Err(ToolFailure::InvalidArguments);
+            }
+            Operation::Cua(request)
         }
         "desktop_read_text" => Operation::DesktopText(parse_args(arguments)?),
         "desktop_screenshot" => {
@@ -692,6 +728,7 @@ async fn invoke_tool(
     let endpoint = connection.endpoint.trim_end_matches('/');
     let (route, body): (&str, Option<Value>) = match &operation {
         Operation::Info => ("/v1/info", None),
+        Operation::Cua(request) => ("/v1/desktop/cua", Some(json!(request))),
         Operation::DesktopText(request) => ("/v1/desktop/read-text", Some(json!(request))),
         Operation::Screenshot(request) => ("/v1/desktop/screenshot", Some(json!(request))),
         Operation::DesktopMove(request) => ("/v1/desktop/move", Some(json!(request))),
@@ -718,6 +755,9 @@ async fn invoke_tool(
         .send()
         .await
         .map_err(|_| ToolFailure::Execution("host request failed".into()))?;
+    if matches!(&operation, Operation::Cua(_)) {
+        return cua_response(response, version).await;
+    }
     if !response.status().is_success() {
         return Err(ToolFailure::Execution(format!(
             "host returned HTTP {}",
@@ -790,6 +830,46 @@ async fn invoke_tool(
         is_error = result.timed_out || result.exit_code != Some(0);
     }
     tool_success(payload, is_error, version)
+}
+
+async fn cua_response(
+    mut response: reqwest::Response,
+    version: &str,
+) -> std::result::Result<Value, ToolFailure> {
+    let invalid = || ToolFailure::Execution("invalid Cua response".into());
+    let status = response.status();
+    if !status.is_success() {
+        let message = match status.as_u16() {
+            404 | 503 => "Cua is unavailable on this host. Use the existing desktop tools after a fresh observation.".into(),
+            409 => {
+                let detail = response.chunk().await.ok().flatten().map(|chunk| {
+                    String::from_utf8_lossy(&chunk[..chunk.len().min(1024)]).into_owned()
+                }).unwrap_or_default();
+                format!("Cua operation could not be completed. Observe the window or desktop again before acting. {detail}")
+            }
+            _ => format!("Cua request failed (HTTP {})", status.as_u16()),
+        };
+        return Err(ToolFailure::Execution(message));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| invalid())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_CUA_RESPONSE_BYTES {
+            return Err(invalid());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let response: CuaResult = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let mut output = tool_success(response.metadata, false, version)?;
+    if let Some(image) = response.image {
+        validate_cua_image(&image.mime_type, &image.content_base64).map_err(|_| invalid())?;
+        output["content"]
+            .as_array_mut()
+            .ok_or_else(invalid)?
+            .push(json!({
+                "type":"image","data":image.content_base64,"mimeType":image.mime_type
+            }));
+    }
+    Ok(output)
 }
 
 fn tool_success(
@@ -942,7 +1022,7 @@ mod tests {
         ]).await;
         assert_eq!(values.len(), 2);
         assert_eq!(values[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(values[1]["result"]["tools"].as_array().unwrap().len(), 22);
+        assert_eq!(values[1]["result"]["tools"].as_array().unwrap().len(), 25);
         assert_eq!(values[1]["result"]["tools"][0]["name"], "file_upload");
         let tools = values[1]["result"]["tools"].as_array().unwrap();
         for name in [

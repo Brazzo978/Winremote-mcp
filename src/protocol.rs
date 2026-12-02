@@ -93,6 +93,93 @@ pub struct ScreenshotResult {
     pub captured_unix: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CuaRequest {
+    Windows {
+        pid: Option<u32>,
+    },
+    Snapshot {
+        pid: u32,
+        window_id: u64,
+        #[serde(default)]
+        include_screenshot: bool,
+    },
+    Invoke {
+        snapshot: String,
+        element: u32,
+    },
+}
+
+impl CuaRequest {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Windows { pid } => *pid != Some(0),
+            Self::Snapshot { pid, window_id, .. } => *pid != 0 && *window_id != 0,
+            Self::Invoke { snapshot, element } => {
+                *element < 150
+                    && snapshot.len() == 32
+                    && snapshot.bytes().all(|c| c.is_ascii_hexdigit())
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CuaResult {
+    pub metadata: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<CuaImage>,
+}
+
+impl CuaResult {
+    #[cfg(windows)]
+    pub fn new(metadata: serde_json::Value) -> Self {
+        Self {
+            metadata,
+            image: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CuaImage {
+    pub mime_type: String,
+    pub content_base64: String,
+}
+
+pub(crate) const MAX_CUA_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn validate_cua_image(mime: &str, data: &str) -> anyhow::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use image::{ImageFormat, ImageReader};
+    anyhow::ensure!(
+        data.len() <= MAX_SCREENSHOT_BYTES.div_ceil(3) * 4,
+        "Cua image is too large"
+    );
+    let bytes = STANDARD.decode(data)?;
+    anyhow::ensure!(
+        bytes.len() <= MAX_SCREENSHOT_BYTES,
+        "Cua image is too large"
+    );
+    let format = match mime {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        _ => anyhow::bail!("unsupported Cua image type"),
+    };
+    anyhow::ensure!(
+        image::guess_format(&bytes)? == format,
+        "invalid Cua image type"
+    );
+    let (width, height) =
+        ImageReader::with_format(std::io::Cursor::new(bytes), format).into_dimensions()?;
+    anyhow::ensure!(
+        width > 0 && height > 0 && width <= 1280 && height <= 1280,
+        "invalid Cua image dimensions"
+    );
+    Ok(())
+}
+
 pub const MAX_TRANSFER_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const MAX_TRANSFER_CHUNK_BYTES: u32 = 1024 * 1024;
 

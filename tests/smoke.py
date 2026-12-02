@@ -1,6 +1,7 @@
 """Local end-to-end test. Uses only loopback and temporary files; never logs invitations."""
 import argparse
 import base64
+from contextlib import contextmanager
 import ctypes
 import json
 import hmac
@@ -96,6 +97,23 @@ def stop(process):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+@contextmanager
+def temporary_directory(prefix):
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield directory.name
+    finally:
+        # Windows can still be releasing inherited handles after a child exits.
+        for attempt in range(10):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.1)
+
 
 def requester(connection):
     context = ssl.create_default_context(cadata=connection["certificate_pem"])
@@ -205,7 +223,8 @@ def main():
                 assert initialized["protocolVersion"] == "2025-11-25"
                 rpc("notifications/initialized", notification=True)
                 names = {item["name"] for item in rpc("tools/list")["tools"]}
-                assert names == {"windows_info", "powershell_execute", "file_read", "file_write", "directory_list", "bridge_connect", "desktop_screenshot", "file_upload", "file_download", "file_stat", "file_copy", "file_move", "directory_create", "desktop_move", "desktop_click", "desktop_scroll", "desktop_type", "desktop_key", "bridge_connect_qr", "bridge_request_access", "bridge_access_status", "desktop_read_text"}
+                assert names == {"windows_info", "powershell_execute", "file_read", "file_write", "directory_list", "bridge_connect", "desktop_screenshot", "file_upload", "file_download", "file_stat", "file_copy", "file_move", "directory_create", "desktop_move", "desktop_click", "desktop_scroll", "desktop_type", "desktop_key", "bridge_connect_qr", "bridge_request_access", "bridge_access_status", "desktop_read_text",
+                                 "desktop_windows", "desktop_window_snapshot", "desktop_window_invoke"}
                 def call(name, arguments, failed=False):
                     result = rpc("tools/call", {"name": name, "arguments": arguments})
                     assert bool(result.get("isError", False)) == failed, "unexpected tool status"
@@ -219,10 +238,18 @@ def main():
                 connected = call("bridge_connect", {"invitation": invite})
                 assert connected["connected"] and "token" not in connected
                 assert connected["host"]["os"] == "Windows"
-                assert call("windows_info", {})["os"] == "Windows"
+                info = call("windows_info", {})
+                assert info["os"] == "Windows"
                 assert "Agent authenticated from 127.0.0.1" in (work / "stderr.txt").read_text(encoding="utf-8")
                 print("PASS authenticated peer notification in host console")
                 print("PASS MCP initialize, tools/list and HTTPS tools/call")
+
+                cua_list = {"operation": "windows"}
+                assert request("/v1/desktop/cua", cua_list, token=False)[0] == 401
+                assert request("/v1/desktop/cua", cua_list, origin="https://example.invalid")[0] == 403
+                if "cua" not in info["desktop_backends"]:
+                    assert request("/v1/desktop/cua", cua_list)[0] == 503
+                print("PASS Cua authentication and Origin rejection")
 
                 assert request("/v1/desktop/screenshot", {}, token=False)[0] == 401
                 assert request("/v1/desktop/screenshot", {}, origin="https://example.invalid")[0] == 403

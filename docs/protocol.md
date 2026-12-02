@@ -30,6 +30,7 @@ Il certificato contiene il SAN dell'IP selezionato. Il pairing con un invito cop
 
 - GET `/v1/info`: utente effettivo, privilegi, sistema, shell, capacità, scadenza.
 - POST `/v1/desktop/screenshot`: `{"max_width":1920}` (opzionale, 320–3840); richiede bearer e desktop interattivo sbloccato. Restituisce PNG base64 standard, `mime_type`, `width`, `height`, `desktop_x`, `desktop_y`, `desktop_width`, `desktop_height`, `captured_unix`. Massimo 2 MiB di PNG e 16 milioni di pixel.
+- POST `/v1/desktop/cua`: usa Cua Driver se Winremote lo ha avviato automaticamente. Il corpo contiene `operation`: `windows` con `pid` opzionale, `snapshot` con `pid`, `window_id` e `include_screenshot` opzionale, oppure `invoke` con il riferimento `snapshot` e il numero `element`. La risposta contiene `metadata` e, opzionalmente, `image` con `mime_type` e `content_base64`. Il client MCP restituisce l'immagine in un blocco separato. HTTP 503 indica Cua indisponibile, 409 indica un'operazione fallita. Dopo un errore su un'azione serve una nuova osservazione prima di riprovare.
 - POST `/v1/execute`: `{"script":"Get-Date","cwd":"C:\\","timeout_secs":60}`.
 - POST `/v1/files/read`: `{"path":"C:\\Temp\\example.bin"}`.
 - POST `/v1/files/write`: `{"path":"C:\\Temp\\example.bin","content_base64":"aGVsbG8=","overwrite":false}`.

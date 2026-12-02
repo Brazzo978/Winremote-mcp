@@ -1,7 +1,7 @@
 """Real local input test against an owned temporary Tk fixture. Never touches user documents."""
-import argparse, base64, ctypes, hashlib, json, os, queue, struct, subprocess, sys, tempfile, time
+import argparse, base64, ctypes, hashlib, json, os, queue, struct, subprocess, sys, time
 from pathlib import Path
-from smoke import reader, next_line, start_host, stop
+from smoke import reader, next_line, start_host, stop, temporary_directory
 
 def fixture(state_path):
     import tkinter as tk
@@ -66,7 +66,11 @@ def fixture(state_path):
               'text_x':text.winfo_rootx()+50,'text_y':text.winfo_rooty()+30}
         temp=state_path.with_suffix('.tmp')
         temp.write_text(json.dumps(data,ensure_ascii=True),encoding='utf-8')
-        os.replace(temp,state_path)
+        try:
+            os.replace(temp,state_path)
+        except PermissionError:
+            # The reader on Windows can hold the destination open across this poll.
+            pass
         root.after(40,snapshot)
     snapshot()
     print('READY',flush=True)
@@ -97,7 +101,7 @@ def main():
     original_cursor=wintypes.POINT()
     user.GetCursorPos(ctypes.byref(original_cursor))
     processes=[]
-    with tempfile.TemporaryDirectory(prefix='winremote-desktop-test-') as work:
+    with temporary_directory(prefix='winremote-desktop-test-') as work:
         work=Path(work)
         with (work/'stderr.txt').open('w',encoding='utf-8') as diagnostic:
             try:
@@ -122,7 +126,7 @@ def main():
                     return result['result']
                 rpc('initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'desktop-test','version':'1'}})
                 rpc('notifications/initialized',notify=True)
-                assert len(rpc('tools/list')['tools'])==22
+                assert len(rpc('tools/list')['tools'])==25
                 def raw(name,arguments):return rpc('tools/call',{'name':name,'arguments':arguments})
                 def call(name,arguments):
                     r=raw(name,arguments)

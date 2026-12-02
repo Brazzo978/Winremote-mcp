@@ -6,11 +6,10 @@ import ctypes
 from ctypes import wintypes
 from pathlib import Path
 import subprocess
-import tempfile
 import time
 
 from approval_smoke import Mcp, wait_for
-from smoke import start_host, stop
+from smoke import start_host, stop, temporary_directory
 
 
 FIXTURE = r"""
@@ -75,7 +74,7 @@ def main():
         return pid.value
 
     host = client = fixture = None
-    with tempfile.TemporaryDirectory(prefix="winremote-uia-") as directory:
+    with temporary_directory(prefix="winremote-uia-") as directory:
         work = Path(directory)
         with (work / "diag.txt").open("w", encoding="utf-8") as diagnostic:
             try:
