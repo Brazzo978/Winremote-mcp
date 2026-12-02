@@ -15,9 +15,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::{
     DesktopClickRequest, DesktopInputResult, DesktopKeyRequest, DesktopPointRequest,
-    DesktopScrollRequest, DesktopTypeRequest, DirectoryCreateRequest, ExecuteRequest,
-    ExecuteResult, FileCopyRequest, FileMoveRequest, PathRequest, ScreenshotRequest,
-    ScreenshotResult, WriteFileRequest, MAX_REQUEST_BYTES, MAX_SCREENSHOT_BYTES,
+    DesktopScrollRequest, DesktopTextRequest, DesktopTypeRequest, DirectoryCreateRequest,
+    ExecuteRequest, ExecuteResult, FileCopyRequest, FileMoveRequest, PathRequest,
+    ScreenshotRequest, ScreenshotResult, WriteFileRequest, MAX_REQUEST_BYTES, MAX_SCREENSHOT_BYTES,
     MAX_SCREENSHOT_PIXELS,
 };
 use crate::{
@@ -248,6 +248,11 @@ fn tools_list() -> Vec<Value> {
             json!({
                 "type":"object", "properties":{}, "required":[], "additionalProperties":false
             }),
+        ),
+        tool(
+            "desktop_read_text",
+            "Read accessible visible text or selected text in the foreground Windows app using UI Automation. Returns text without a screenshot or clipboard changes. Apps that do not expose text may return an empty result.",
+            json!({"type":"object","properties":{"mode":{"type":"string","enum":["visible","selection"],"default":"visible"}},"additionalProperties":false}),
         ),
         tool(
             "desktop_screenshot",
@@ -606,6 +611,7 @@ async fn invoke_tool(
     enum Operation {
         Info,
         Screenshot(ScreenshotRequest),
+        DesktopText(DesktopTextRequest),
         DesktopMove(DesktopPointRequest),
         DesktopClick(DesktopClickRequest),
         DesktopScroll(DesktopScrollRequest),
@@ -625,6 +631,7 @@ async fn invoke_tool(
             let _: EmptyArguments = parse_args(arguments)?;
             Operation::Info
         }
+        "desktop_read_text" => Operation::DesktopText(parse_args(arguments)?),
         "desktop_screenshot" => {
             let request: ScreenshotRequest = parse_args(arguments)?;
             if !(320..=3840).contains(&request.max_width) {
@@ -685,6 +692,7 @@ async fn invoke_tool(
     let endpoint = connection.endpoint.trim_end_matches('/');
     let (route, body): (&str, Option<Value>) = match &operation {
         Operation::Info => ("/v1/info", None),
+        Operation::DesktopText(request) => ("/v1/desktop/read-text", Some(json!(request))),
         Operation::Screenshot(request) => ("/v1/desktop/screenshot", Some(json!(request))),
         Operation::DesktopMove(request) => ("/v1/desktop/move", Some(json!(request))),
         Operation::DesktopClick(request) => ("/v1/desktop/click", Some(json!(request))),
@@ -744,6 +752,7 @@ async fn invoke_tool(
     let payload: Value = if matches!(
         &operation,
         Operation::Stat(_)
+            | Operation::DesktopText(_)
             | Operation::Copy(_)
             | Operation::Move(_)
             | Operation::Mkdir(_)
@@ -932,7 +941,7 @@ mod tests {
         ]).await;
         assert_eq!(values.len(), 2);
         assert_eq!(values[0]["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(values[1]["result"]["tools"].as_array().unwrap().len(), 21);
+        assert_eq!(values[1]["result"]["tools"].as_array().unwrap().len(), 22);
         assert_eq!(values[1]["result"]["tools"][0]["name"], "file_upload");
         let tools = values[1]["result"]["tools"].as_array().unwrap();
         for name in [

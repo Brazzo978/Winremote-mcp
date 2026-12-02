@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1
+
+- Finestra unica per QR, consenso locale e registro attività.
+- Console dedicata chiusa dopo l’avvio della finestra al doppio clic. Gli avvii da terminale conservano la console.
+- Lettura MCP del testo visibile o selezionato tramite Windows UI Automation nella finestra in primo piano.
+
 ## 0.6.0 (in sviluppo)
 
 - Finestra Win32 con QR e invito testuale, copia, esportazione PNG privata, scadenza e arresto.

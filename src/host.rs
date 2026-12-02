@@ -5,12 +5,12 @@ use crate::pairing::{self, Challenge, ChallengeRequest, FinishRequest};
 use crate::platform;
 use crate::protocol::{
     Connection, DesktopClickRequest, DesktopInputResult, DesktopKeyRequest, DesktopPointRequest,
-    DesktopScrollRequest, DesktopTypeRequest, DirectoryCreateRequest, DirectoryEntry,
-    ExecuteRequest, ExecuteResult, FileCopyRequest, FileMoveRequest, FileStatResult, PathRequest,
-    ReadChunkRequest, ReadFileResult, ScreenshotRequest, ScreenshotResult, TransferResult,
-    UploadAbortRequest, UploadBeginRequest, UploadBeginResult, UploadChunkQuery,
-    UploadCommitRequest, WriteFileRequest, MAX_FILE_BYTES, MAX_OUTPUT_BYTES, MAX_REQUEST_BYTES,
-    MAX_TIMEOUT_SECS, MAX_TRANSFER_CHUNK_BYTES,
+    DesktopScrollRequest, DesktopTextMode, DesktopTextRequest, DesktopTypeRequest,
+    DirectoryCreateRequest, DirectoryEntry, ExecuteRequest, ExecuteResult, FileCopyRequest,
+    FileMoveRequest, FileStatResult, PathRequest, ReadChunkRequest, ReadFileResult,
+    ScreenshotRequest, ScreenshotResult, TransferResult, UploadAbortRequest, UploadBeginRequest,
+    UploadBeginResult, UploadChunkQuery, UploadCommitRequest, WriteFileRequest, MAX_FILE_BYTES,
+    MAX_OUTPUT_BYTES, MAX_REQUEST_BYTES, MAX_TIMEOUT_SECS, MAX_TRANSFER_CHUNK_BYTES,
 };
 use crate::{access, pairing_ui};
 use anyhow::{Context, Result};
@@ -58,6 +58,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 
 struct HostState {
     token: String,
+    activity: Arc<pairing_ui::ActivityLog>,
     access: Arc<access::AccessManager>,
     pairing_code: String,
     endpoint: String,
@@ -103,12 +104,12 @@ impl HostState {
         agents.insert(peer, now);
         drop(agents);
         if first || paired {
-            eprintln!(
+            self.activity.record(format!(
                 "[{}] Agent authenticated from {}{}.",
                 utc_clock(now),
                 peer,
                 if paired { " (pairing complete)" } else { "" }
-            );
+            ));
         }
     }
 
@@ -123,13 +124,13 @@ impl HostState {
         peers.sort_by_key(|(peer, _)| *peer);
         let now = unix_now();
         for (peer, seen) in peers {
-            eprintln!(
+            self.activity.record(format!(
                 "[{}] Last authenticated contact from {}: {} ({}s ago).",
                 utc_clock(now),
                 peer,
                 utc_clock(seen),
                 now.saturating_sub(seen)
-            );
+            ));
         }
     }
     fn expired(&self) -> bool {
@@ -348,6 +349,7 @@ fn capabilities(desktop_supported: bool) -> Vec<&'static str> {
     if desktop_supported {
         result.extend([
             "desktop.screenshot",
+            "desktop.read-text",
             "desktop.move",
             "desktop.click",
             "desktop.scroll",
@@ -526,6 +528,103 @@ fn absolute_path(path: &str) -> Result<PathBuf, ApiError> {
         return Err(bad("path must be absolute"));
     }
     Ok(p)
+}
+
+#[cfg(windows)]
+fn foreground_window() -> Result<(isize, u32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    crate::desktop::windows::ensure_interactive_desktop()?;
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    anyhow::ensure!(
+        !hwnd.is_null() && unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } != 0,
+        "No foreground window is available"
+    );
+    anyhow::ensure!(
+        pid != std::process::id(),
+        "The Winremote pairing window is excluded"
+    );
+    Ok((hwnd as isize, pid))
+}
+
+async fn desktop_text(
+    State(state): State<Arc<HostState>>,
+    Json(request): Json<DesktopTextRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _permit = state.operation().await?;
+    if !desktop::is_supported() {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            desktop::UNAVAILABLE_REASON.into(),
+        ));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = request;
+        Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "Desktop text requires Windows".into(),
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let remaining = state.deadline.saturating_duration_since(Instant::now());
+        let timeout = Duration::from_secs(8).min(remaining);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(cancelled.clone());
+        let shell = state.shell.clone();
+        let mut shutdown = state.shutdown.subscribe();
+        if state.expired() {
+            return Err(ApiError(StatusCode::GONE, "invitation expired".into()));
+        }
+        let task = tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+            let (hwnd, pid) = foreground_window()
+                .map_err(|error| ApiError(StatusCode::CONFLICT, error.to_string()))?;
+            let selection = if matches!(request.mode, DesktopTextMode::Selection) {
+                "$true"
+            } else {
+                "$false"
+            };
+            let script = format!(
+                "$windowHandle = {hwnd}\n$windowProcess = {pid}\n$selectionOnly = {selection}\n{}",
+                include_str!("desktop_text.ps1")
+            );
+            let cwd = shell
+                .parent()
+                .context("PowerShell directory unavailable")
+                .map_err(internal)?;
+            let result =
+                process::run(&shell, cwd, &script, timeout, cancelled).map_err(internal)?;
+            if result.timed_out {
+                return Err(ApiError(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "UI Automation did not respond".into(),
+                ));
+            }
+            if result.exit_code != Some(0) || result.output_truncated {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The app did not return usable UI Automation text".into(),
+                ));
+            }
+            if foreground_window().ok() != Some((hwnd, pid)) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Foreground window changed during the read".into(),
+                ));
+            }
+            serde_json::from_str(&result.stdout)
+                .map(Json)
+                .map_err(internal)
+        });
+        tokio::select! {
+            result = task => result.map_err(internal)?,
+            _ = shutdown.changed() => Err(ApiError(StatusCode::GONE, "host is shutting down".into())),
+            _ = tokio::time::sleep_until(state.deadline.into()) => Err(ApiError(StatusCode::GONE, "invitation expired".into())),
+        }
+    }
 }
 
 async fn screenshot(
@@ -745,11 +844,11 @@ async fn access_request(
         .access
         .begin(peer.ip(), request)
         .map_err(access_error)?;
-    eprintln!(
+    state.activity.record(format!(
         "[{}] Access requested from {} (local approval pending).",
         utc_clock(unix_now()),
         peer.ip()
-    );
+    ));
     Ok(Json(response))
 }
 async fn access_challenge(
@@ -811,6 +910,7 @@ fn router(state: Arc<HostState>) -> Router {
         .route("/v1/files/move", post(fs_move))
         .route("/v1/files/mkdir", post(fs_mkdir))
         .route("/v1/desktop/screenshot", post(screenshot))
+        .route("/v1/desktop/read-text", post(desktop_text))
         .route("/v1/desktop/move", post(desktop_move))
         .route("/v1/desktop/click", post(desktop_click))
         .route("/v1/desktop/scroll", post(desktop_scroll))
@@ -831,7 +931,14 @@ fn router(state: Arc<HostState>) -> Router {
         .with_state(state)
 }
 pub async fn run(bind: SocketAddr, ttl_secs: u64, require_admin: bool) -> Result<()> {
-    run_with_ui(bind, ttl_secs, require_admin, false).await
+    run_with_ui(bind, ttl_secs, require_admin, false, false).await
+}
+
+#[cfg(windows)]
+fn detach_private_console() -> bool {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut attached = [0; 2];
+    unsafe { GetConsoleProcessList(attached.as_mut_ptr(), 2) == 1 && FreeConsole() != 0 }
 }
 
 pub async fn run_with_ui(
@@ -839,6 +946,7 @@ pub async fn run_with_ui(
     ttl_secs: u64,
     require_admin: bool,
     show_ui: bool,
+    detach_console: bool,
 ) -> Result<()> {
     anyhow::ensure!(
         ttl_secs > 0 && ttl_secs <= 24 * 3600,
@@ -885,8 +993,14 @@ pub async fn run_with_ui(
         deadline,
     ));
     let (shutdown_tx, _) = watch::channel(false);
+    let activity = Arc::new(pairing_ui::ActivityLog::default());
+    activity.record(format!(
+        "[{}] Bridge in ascolto su {actual}.",
+        utc_clock(unix_now())
+    ));
     let state = Arc::new(HostState {
         token,
+        activity: activity.clone(),
         access,
         pairing_code,
         endpoint,
@@ -926,6 +1040,7 @@ pub async fn run_with_ui(
         match pairing_ui::start(pairing_ui::UiConfig {
             invitation,
             expires_unix,
+            activity,
         }) {
             Ok((ui, events)) => (Some(ui), Some(events)),
             Err(_) => {
@@ -936,6 +1051,9 @@ pub async fn run_with_ui(
     } else {
         (None, None)
     };
+    let console_detached = ui.is_some() && detach_console;
+    #[cfg(windows)]
+    let console_detached = console_detached && detach_private_console();
     let mut ui_tick = tokio::time::interval(Duration::from_millis(250));
     tokio::pin!(server);
     let outcome = loop {
@@ -946,7 +1064,7 @@ pub async fn run_with_ui(
                 handle.shutdown();
                 break server.await.context("HTTPS server shutdown failed");
             },
-            _ = tokio::signal::ctrl_c() => {
+            _ = tokio::signal::ctrl_c(), if !console_detached => {
                 state.shutdown.send_replace(true);
                 handle.shutdown();
                 break server.await.context("HTTPS server shutdown failed");
@@ -961,7 +1079,7 @@ pub async fn run_with_ui(
                     Some(pairing_ui::UiEvent::SetAccessEnabled(enabled)) => state.access.set_enabled(enabled),
                     Some(pairing_ui::UiEvent::Decide{request_id,approve}) => {
                         if state.access.decide(&request_id,approve).is_ok() {
-                            eprintln!("[{}] Access request {} locally.",utc_clock(unix_now()),if approve {"approved"}else{"denied"});
+                            state.activity.record(format!("[{}] Access request {} locally.",utc_clock(unix_now()),if approve {"approved"}else{"denied"}));
                         }
                     },
                     Some(pairing_ui::UiEvent::Stop) => {
@@ -1299,6 +1417,7 @@ mod tests {
         let (shutdown, _) = watch::channel(false);
         Arc::new(HostState {
             token: "test-token".into(),
+            activity: Arc::new(pairing_ui::ActivityLog::default()),
             access: Arc::new(access::AccessManager::new(
                 "https://127.0.0.1:8443".into(),
                 vec![],
@@ -1383,6 +1502,7 @@ mod tests {
     async fn desktop_input_authentication_and_validation() {
         use serde_json::json;
         for path in [
+            "/v1/desktop/read-text",
             "/v1/desktop/move",
             "/v1/desktop/click",
             "/v1/desktop/scroll",
@@ -1693,7 +1813,8 @@ mod capability_tests {
         assert!(legacy.contains(&"execute") && legacy.contains(&"files.upload"));
         assert!(!legacy.iter().any(|name| name.starts_with("desktop.")));
         let modern = super::capabilities(true);
-        assert_eq!(modern.len(), legacy.len() + 6);
+        assert_eq!(modern.len(), legacy.len() + 7);
+        assert!(modern.contains(&"desktop.read-text"));
         assert!(modern.contains(&"desktop.screenshot") && modern.contains(&"desktop.key"));
     }
 }

@@ -229,3 +229,18 @@ pub struct DesktopKeyRequest {
 pub struct DesktopInputResult {
     pub sent_inputs: u32,
 }
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTextMode {
+    #[default]
+    Visible,
+    Selection,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopTextRequest {
+    #[serde(default)]
+    pub mode: DesktopTextMode,
+}

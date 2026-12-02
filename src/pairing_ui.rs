@@ -3,9 +3,34 @@
 use anyhow::{bail, Result};
 use tokio::sync::mpsc;
 
+#[derive(Default)]
+pub struct ActivityLog(std::sync::Mutex<std::collections::VecDeque<String>>);
+
+impl ActivityLog {
+    pub fn record(&self, message: String) {
+        eprintln!("{message}");
+        let mut lines = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if lines.len() == 80 {
+            lines.pop_front();
+        }
+        lines.push_back(message);
+    }
+
+    #[cfg(windows)]
+    fn snapshot(&self) -> String {
+        let lines = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        lines
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    }
+}
+
 pub struct UiConfig {
     pub invitation: String,
     pub expires_unix: u64,
+    pub activity: std::sync::Arc<ActivityLog>,
 }
 
 pub enum UiEvent {
@@ -59,8 +84,9 @@ mod win {
     use windows_sys::Win32::{
         Foundation::{GlobalFree, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, UpdateWindow,
-            COLOR_WINDOW, PAINTSTRUCT,
+            BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+            GetStockObject, SetBkColor, SetTextColor, UpdateWindow, DEFAULT_GUI_FONT, HBRUSH, HDC,
+            HFONT, PAINTSTRUCT,
         },
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -73,7 +99,7 @@ mod win {
                     CommDlgExtendedError, GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
                     OFN_PATHMUSTEXIST, OPENFILENAMEW,
                 },
-                BST_CHECKED, BST_UNCHECKED,
+                BST_CHECKED, BST_UNCHECKED, EM_SCROLLCARET, EM_SETSEL,
             },
             Input::KeyboardAndMouse::EnableWindow,
             WindowsAndMessaging::{
@@ -82,11 +108,12 @@ mod win {
                 PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
                 SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW,
                 BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW,
-                ES_AUTOHSCROLL, ES_READONLY, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MSG,
-                SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_COMMAND,
-                WM_CREATE, WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_TIMER, WNDCLASSW,
-                WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-                WS_VISIBLE,
+                ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
+                IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+                WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+                WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW,
+                WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+                WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -100,6 +127,10 @@ mod win {
     pub const ID_DENY: usize = 107;
     const WAKE: u32 = WM_APP + 1;
     const TIMER: usize = 1;
+    const BACKGROUND: u32 = 0x00F7F2EE;
+    const CARD: u32 = 0x00FFFFFF;
+    const INK: u32 = 0x00312B21;
+    const ACCENT: u32 = 0x00875219;
     const CF_UNICODETEXT: u32 = 13;
 
     enum Command {
@@ -180,6 +211,13 @@ mod win {
         events: mpsc::UnboundedSender<UiEvent>,
         shared: Arc<Shared>,
         invitation_edit: HWND,
+        title: HWND,
+        activity_edit: HWND,
+        activity_text: String,
+        background: HBRUSH,
+        card: HBRUSH,
+        heading_font: HFONT,
+        body_font: HFONT,
         countdown: HWND,
         receive: HWND,
         request_text: HWND,
@@ -191,6 +229,42 @@ mod win {
         prompts: Vec<AccessPrompt>,
         active_id: Option<String>,
         closing: bool,
+    }
+
+    impl Drop for State {
+        fn drop(&mut self) {
+            unsafe {
+                for object in [
+                    self.background,
+                    self.card,
+                    self.heading_font,
+                    self.body_font,
+                ] {
+                    if !object.is_null() {
+                        DeleteObject(object);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn make_font(size: i32, weight: i32) -> HFONT {
+        CreateFontW(
+            -size,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            wide("Segoe UI").as_ptr(),
+        )
     }
 
     pub fn start(config: UiConfig) -> Result<(UiHandle, mpsc::UnboundedReceiver<UiEvent>)> {
@@ -306,7 +380,7 @@ mod win {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: instance,
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: (COLOR_WINDOW + 1) as *mut c_void,
+                hbrBackground: null_mut(),
                 lpszClassName: class_name.as_ptr(),
                 ..std::mem::zeroed()
             };
@@ -321,6 +395,13 @@ mod win {
                 events,
                 shared: shared.clone(),
                 invitation_edit: null_mut(),
+                title: null_mut(),
+                activity_edit: null_mut(),
+                activity_text: String::new(),
+                background: CreateSolidBrush(BACKGROUND),
+                card: CreateSolidBrush(CARD),
+                heading_font: make_font(25, 600),
+                body_font: make_font(15, 400),
                 countdown: null_mut(),
                 receive: null_mut(),
                 request_text: null_mut(),
@@ -336,16 +417,16 @@ mod win {
             let state_ptr = Box::into_raw(state);
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
-            let width = 760.min((screen_w - 20).max(500));
-            let height = 750.min((screen_h - 20).max(600));
-            let title = wide("Winremote MCP - connessione");
+            let width = 850.min((screen_w - 16).max(560));
+            let height = 590.min((screen_h - 50).max(490));
+            let title = wide("Winremote MCP");
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                10,
-                10,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                ((screen_w - width) / 2).max(0),
+                ((screen_h - height) / 2).max(0),
                 width,
                 height,
                 null_mut(),
@@ -479,6 +560,18 @@ mod win {
                 }
                 0
             }
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
+                let state = &*ptr;
+                let control = l as HWND;
+                let on_background = control == state.title || control == state.countdown;
+                SetTextColor(w as HDC, if control == state.title { ACCENT } else { INK });
+                SetBkColor(w as HDC, if on_background { BACKGROUND } else { CARD });
+                if on_background {
+                    state.background as LRESULT
+                } else {
+                    state.card as LRESULT
+                }
+            }
             WM_PAINT => {
                 paint_qr(hwnd, &*ptr);
                 0
@@ -521,143 +614,138 @@ mod win {
         }
     }
 
+    struct Layout {
+        width: i32,
+        height: i32,
+        split: i32,
+    }
+
+    impl Layout {
+        fn new(client: RECT) -> Self {
+            Self {
+                width: client.right,
+                height: client.bottom,
+                split: client.right * 42 / 100,
+            }
+        }
+    }
+
     unsafe fn create_controls(hwnd: HWND, state: &mut State) {
-        let mut rect: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rect);
-        let width = rect.right - rect.left;
-        control(
-            hwnd,
-            "STATIC",
-            "Invito per la sessione corrente",
-            WS_TABSTOP,
-            0,
-            18,
-            346,
-            width - 36,
-            22,
-            0,
-        );
-        state.invitation_edit = control(
-            hwnd,
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client);
+        let layout = Layout::new(client);
+        let body = if state.body_font.is_null() {
+            GetStockObject(DEFAULT_GUI_FONT)
+        } else {
+            state.body_font
+        };
+        let add = |class, text, style, x, y, w, h, id| {
+            let child = control(hwnd, class, text, style, 0, x, y, w, h, id);
+            SendMessageW(child, WM_SETFONT, body as usize, 1);
+            child
+        };
+        let label = |text, x, y, w, h| add("STATIC", text, 0, x, y, w, h, 0);
+        let button = |text, x, y, w, id| {
+            add(
+                "BUTTON",
+                text,
+                BS_PUSHBUTTON as u32 | WS_TABSTOP,
+                x,
+                y,
+                w,
+                28,
+                id,
+            )
+        };
+        let x = layout.split + 28;
+        let right = layout.width - x - 30;
+        let left = layout.split - 33;
+        state.title = label("Winremote MCP", 20, 12, 215, 34);
+        if !state.heading_font.is_null() {
+            SendMessageW(state.title, WM_SETFONT, state.heading_font as usize, 1);
+        }
+        state.countdown = label("", 21, 49, layout.width - 44, 23);
+        button("Arresta bridge", layout.width - 148, 17, 128, ID_STOP);
+
+        label("Invito di connessione", 28, 91, left, 24);
+        state.invitation_edit = add(
             "EDIT",
             &state.config.invitation,
             ES_AUTOHSCROLL as u32 | ES_READONLY as u32 | WS_TABSTOP,
-            WS_EX_CLIENTEDGE,
-            18,
-            370,
-            width - 36,
-            29,
+            28,
+            278,
+            left,
+            23,
             0,
         );
-        state.countdown = control(hwnd, "STATIC", "", 0, 0, 18, 408, 220, 24, 0);
-        control(
-            hwnd,
+        let half = (left - 8) / 2;
+        button("Copia invito", 28, 308, half, ID_COPY);
+        button("Salva PNG...", 36 + half, 308, half, ID_SAVE);
+
+        label("Richieste di accesso", x, 91, right, 24);
+        state.receive = add(
             "BUTTON",
-            "Copia invito",
-            BS_PUSHBUTTON as u32 | WS_TABSTOP,
-            0,
-            250,
-            405,
-            125,
-            31,
-            ID_COPY,
-        );
-        control(
-            hwnd,
-            "BUTTON",
-            "Salva PNG...",
-            BS_PUSHBUTTON as u32 | WS_TABSTOP,
-            0,
-            385,
-            405,
-            125,
-            31,
-            ID_SAVE,
-        );
-        control(
-            hwnd,
-            "BUTTON",
-            "Arresta bridge",
-            BS_PUSHBUTTON as u32 | WS_TABSTOP,
-            0,
-            520,
-            405,
-            145,
-            31,
-            ID_STOP,
-        );
-        state.receive = control(
-            hwnd,
-            "BUTTON",
-            "Ricevi richieste di accesso",
+            "Ricevi richieste",
             BS_AUTOCHECKBOX as u32 | WS_TABSTOP,
-            0,
-            18,
-            457,
-            width - 36,
-            29,
+            x,
+            117,
+            right,
+            25,
             ID_RECEIVE,
         );
         SendMessageW(state.receive, BM_SETCHECK, BST_CHECKED as usize, 0);
-        state.request_text = control(
-            hwnd,
-            "STATIC",
-            "Nessuna richiesta in attesa",
-            0,
-            0,
-            18,
-            494,
-            width - 36,
-            44,
-            0,
-        );
-        state.code_text = control(hwnd, "STATIC", "", 0, 0, 18, 543, width - 36, 27, 0);
-        state.privilege_text = control(hwnd, "STATIC", "", 0, 0, 18, 571, width - 36, 43, 0);
-        state.confirm = control(
-            hwnd,
+        state.request_text = label("", x, 145, right, 44);
+        state.code_text = label("", x, 191, right, 23);
+        state.privilege_text = label("", x, 216, right, 47);
+        state.confirm = add(
             "BUTTON",
-            "Il codice corrisponde a quello mostrato dal mio agente",
+            "Confermo che i codici coincidono",
             BS_AUTOCHECKBOX as u32 | WS_TABSTOP,
-            0,
-            18,
-            620,
-            width - 36,
-            29,
+            x,
+            270,
+            right,
+            24,
             ID_CONFIRM,
         );
-        state.approve = control(
-            hwnd,
-            "BUTTON",
-            "Approva",
-            BS_PUSHBUTTON as u32 | WS_TABSTOP,
-            0,
-            18,
-            650,
-            130,
-            31,
-            ID_APPROVE,
-        );
-        state.deny = control(
-            hwnd,
-            "BUTTON",
-            "Rifiuta",
-            BS_PUSHBUTTON as u32 | WS_TABSTOP,
-            0,
-            158,
-            650,
-            130,
-            31,
-            ID_DENY,
+        state.approve = button("Approva", x, 308, 89, ID_APPROVE);
+        state.deny = button("Rifiuta", x + 98, 308, 89, ID_DENY);
+
+        label("Attività", 28, 369, layout.width - 56, 22);
+        state.activity_edit = add(
+            "EDIT",
+            "",
+            ES_MULTILINE as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_READONLY as u32
+                | WS_VSCROLL
+                | WS_TABSTOP,
+            28,
+            393,
+            layout.width - 56,
+            (layout.height - 422).max(24),
+            108,
         );
         refresh(hwnd, state);
     }
 
     unsafe fn refresh(_hwnd: HWND, state: &mut State) {
+        let activity = state.config.activity.snapshot();
+        if activity != state.activity_text {
+            set_text(state.activity_edit, &activity);
+            SendMessageW(
+                state.activity_edit,
+                EM_SETSEL,
+                activity.encode_utf16().count(),
+                activity.encode_utf16().count() as isize,
+            );
+            SendMessageW(state.activity_edit, EM_SCROLLCARET, 0, 0);
+            state.activity_text = activity;
+        }
         let remaining = state.config.expires_unix.saturating_sub(now());
         set_text(
             state.countdown,
             &format!(
-                "Invito valido ancora {}:{:02}",
+                "Sessione attiva  |  Scade tra {}:{:02}",
                 remaining / 60,
                 remaining % 60
             ),
@@ -762,11 +850,35 @@ mod win {
         }
         let mut client: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut client);
+        let layout = Layout::new(client);
+        FillRect(dc, &client, state.background);
+        for card in [
+            RECT {
+                left: 16,
+                top: 79,
+                right: layout.split + 3,
+                bottom: 349,
+            },
+            RECT {
+                left: layout.split + 15,
+                top: 79,
+                right: layout.width - 16,
+                bottom: 349,
+            },
+            RECT {
+                left: 16,
+                top: 359,
+                right: layout.width - 16,
+                bottom: layout.height - 16,
+            },
+        ] {
+            FillRect(dc, &card, state.card);
+        }
         let size = state.qr.width + 8;
-        let scale = (320 / size).max(4) as i32;
+        let scale = (166 / size).max(3) as i32;
         let edge = size as i32 * scale;
-        let x = (client.right - edge) / 2;
-        let y = 12;
+        let x = (layout.split + 19 - edge) / 2;
+        let y = 115 + (160 - edge) / 2;
         let white = CreateSolidBrush(0x00ffffff);
         let black = CreateSolidBrush(0);
         let area = RECT {

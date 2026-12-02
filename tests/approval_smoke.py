@@ -344,6 +344,15 @@ def main():
                 execution = client.tool("powershell_execute", {"script": "Write-Output 'APPROVAL_SMOKE_OK'",
                     "cwd": str(work), "timeout_secs": 10})
                 assert "APPROVAL_SMOKE_OK" in json.dumps(execution)
+                def has_activity():
+                    field = USER.GetDlgItem(hwnd, 108)
+                    value = ctypes.create_unicode_buffer(8192)
+                    answer = ctypes.c_size_t()
+                    assert USER.SendMessageTimeoutW(field, 0x000D, len(value),
+                        ctypes.addressof(value), SMTO_ABORTIFHUNG, 1000, ctypes.byref(answer))
+                    return ("Access requested from 127.0.0.1" in value.value
+                        and "Access request approved locally" in value.value)
+                wait_for(has_activity, 5, "Activity panel did not show the access events")
                 print("PASS local comparison, approval and authenticated command", flush=True)
                 click(USER.GetDlgItem(hwnd, ID_STOP))
                 host.wait(timeout=10)

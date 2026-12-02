@@ -24,10 +24,7 @@ pub async fn default_host() -> Result<()> {
             return Ok(());
         }
         let bind = discover_lan_ip()?;
-        eprintln!(
-            "Starting Windows bridge on {bind}:8443. Close the console or press Ctrl+C to stop."
-        );
-        run_host_with_ui(SocketAddr::new(bind, 8443), 3600, true, true).await
+        start_host(SocketAddr::new(bind, 8443), 3600, true, true, true).await
     }
 }
 
@@ -54,13 +51,23 @@ pub async fn run_host_with_ui(
     require_admin: bool,
     show_ui: bool,
 ) -> Result<()> {
+    start_host(bind, ttl_secs, require_admin, show_ui, false).await
+}
+
+async fn start_host(
+    bind: SocketAddr,
+    ttl_secs: u64,
+    require_admin: bool,
+    show_ui: bool,
+    detach_console: bool,
+) -> Result<()> {
     #[cfg(windows)]
     let _firewall = if !bind.ip().is_loopback() && platform::is_elevated()? {
         Some(FirewallGuard::create(bind)?)
     } else {
         None
     };
-    host::run_with_ui(bind, ttl_secs, require_admin, show_ui).await
+    host::run_with_ui(bind, ttl_secs, require_admin, show_ui, detach_console).await
 }
 
 #[cfg(windows)]
