@@ -123,13 +123,17 @@ def main():
                             assert USER.SendMessageTimeoutW(target, 0x00B0, 0, 0,
                                 SMTO_ABORTIFHUNG, 1000, ctypes.byref(answer))
                             assert answer.value == (23 << 16 | 6), "fixture selection did not take"
+                            if foreground_pid() != fixture.pid:
+                                continue
                             result = client.rpc("tools/call", {"name": "desktop_read_text",
                                 "arguments": {"mode": mode}})
                             if not result.get("isError"):
-                                return result["structuredContent"]
-                            if "HTTP 409" not in result["content"][0]["text"]:
-                                break
-                        raise AssertionError(result)
+                                payload = result["structuredContent"]
+                                if payload["window_title"] == "Winremote UI Automation test":
+                                    return payload
+                            elif "HTTP 409" not in result["content"][0]["text"]:
+                                raise AssertionError(result["content"][0]["text"])
+                        raise AssertionError("The test window lost focus during the UI Automation read")
                     finally:
                         user.SetCursorPos(original.x, original.y)
 
