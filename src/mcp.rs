@@ -915,16 +915,17 @@ mod tests {
     async fn transcript(lines: &[&str]) -> Vec<Value> {
         let input = lines.join("\n") + "\n";
         let (mut writer, reader) = tokio::io::duplex(8192);
-        writer.write_all(input.as_bytes()).await.unwrap();
-        drop(writer);
         let (out, mut output) = tokio::io::duplex(8192);
-        serve(BufReader::new(reader), out, Path::new("unused"))
-            .await
-            .unwrap();
         let mut bytes = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut output, &mut bytes)
-            .await
-            .unwrap();
+        let write = async move { writer.write_all(input.as_bytes()).await };
+        let (written, served, read) = tokio::join!(
+            write,
+            serve(BufReader::new(reader), out, Path::new("unused")),
+            tokio::io::AsyncReadExt::read_to_end(&mut output, &mut bytes),
+        );
+        written.unwrap();
+        served.unwrap();
+        read.unwrap();
         String::from_utf8(bytes)
             .unwrap()
             .lines()
