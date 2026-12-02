@@ -1,6 +1,6 @@
 # Guida rapida
 
-Winremote-mcp collega due PC Windows: il **PC controllato**, su cui lavori a distanza, e il **PC dell'agente**, su cui gira Codex. Copia **lo stesso EXE** su entrambi, per esempio in C:\Tools\Winremote-mcp\winremote-mcp.exe. La release 0.6.0 include QR e approvazione locale. Per la lettura del testo aggiorna entrambi i PC alla 0.6.1. La compatibilità dei nuovi percorsi con Windows 7 e Server 2012 R2 effettivi resta da verificare. Le due macchine devono potersi raggiungere in rete; sul PC controllato serve una sessione interattiva per la finestra di consenso e per screenshot/input.
+Winremote-mcp collega il **PC Windows controllato** al programma che esegue l'agente, per esempio Codex. Per la 0.6.1 scarica dalla prerelease una build adatta a ciascun PC. Sul PC controllato usa la build **con Cua** se vuoi il controllo per finestra su Windows moderno, oppure quella **legacy x64** per Windows 7 e Server 2012 R2. Sul PC dell'agente scegli una build 0.6.1 compatibile con la sua architettura e avviala in modalità `mcp`. L'adattatore MCP comunica con il bridge via HTTPS e Cua gira sul PC controllato. [Download della prerelease](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.1-rc.1)
 
 ## 1. Avvia il PC controllato
 
@@ -8,9 +8,13 @@ Con la 0.6.0, fai doppio clic su winremote-mcp.exe e approva UAC: appare una fin
 
 L'avvio con doppio clic sceglie l'IPv4 della route predefinita, ascolta sulla porta TCP **8443** per **un'ora** e crea una regola firewall limitata al profilo **Private** e a **LocalSubnet**. Una VPN o più schede di rete possono far scegliere l'IP sbagliato: in quel caso avvia `host --bind IP_LAN --qr` come spiegato nel [README](../README.md). La regola non apre automaticamente le reti Public. Chiudendo la console, premendo Ctrl+C o chiudendo la finestra termini il bridge; ogni nuovo avvio richiede un nuovo invito.
 
-## 2. Configura Codex sul PC dell'agente
+## 2. Configura la harness sul PC dell'agente
 
-Installa l'EXE anche sul PC dell'agente e aggiungi questo blocco al file globale ~/.codex/config.toml di **quel PC**, conservando tutte le impostazioni già presenti:
+Usa un server **MCP stdio** chiamato `winremote`. Il programma da avviare è l'EXE Winremote locale con gli argomenti `mcp --connection PERCORSO_ASSOLUTO`. L'adattatore tiene la connessione nel file privato indicato da `--connection`.
+
+### Codex
+
+Copia l'EXE sul PC dell'agente e aggiungi il blocco seguente a `~/.codex/config.toml`, conservando le impostazioni esistenti.
 
 ~~~toml
 [mcp_servers.winremote]
@@ -21,7 +25,9 @@ tool_timeout_sec = 3600
 enabled = true
 ~~~
 
-Sostituisci YOUR_USER e, se necessario, il percorso dell'EXE con **percorsi assoluti reali del PC dell'agente**. Le stringhe TOML qui usano apici singoli per conservare i backslash di Windows. TOML non espande $env:LOCALAPPDATA, %LOCALAPPDATA% o ~ dentro command e args. Se esiste già una tabella [mcp_servers.winremote], modifica quella invece di duplicarla. Riavvia o riconnetti il server MCP in Codex dopo la modifica. Prima di sostituire l'EXE sul PC dell'agente termina il processo MCP eventualmente in esecuzione: Windows può impedirne la sovrascrittura. Riavvialo dopo l'aggiornamento alla 0.6.1 per caricare i 22 strumenti.
+Sostituisci `YOUR_USER` e il percorso dell'EXE con i percorsi assoluti del PC dell'agente. Usa gli apici singoli TOML per conservare i backslash di Windows. Le stringhe `command` e `args` vanno compilate con percorsi già risolti.
+
+Se hai già `[mcp_servers.winremote]`, aggiorna `command` se cambia il percorso dell'EXE e riusa `--connection`. Ferma il processo MCP prima di sostituire l'EXE, poi ricarica il server o riavvia Codex per leggere il catalogo 0.6.1 di **25 strumenti**. Se usi una lista `enabled_tools`, aggiungi `desktop_windows`, `desktop_window_snapshot` e `desktop_window_invoke` per dare accesso alle operazioni Cua. Per visibilità di sola lettura bastano i primi due. Controlla eventuali esclusioni in `disabled_tools`. [Esempio TOML](../examples/codex-config.toml) · [Configurazione MCP di Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 In alternativa, se usi **Codex CLI**, registralo da PowerShell sul PC dell'agente:
 
@@ -32,18 +38,27 @@ codex mcp list
 
 Il comando CLI espande la variabile d'ambiente in PowerShell prima di salvare il percorso. Dopo la registrazione CLI, imposta anche tool_timeout_sec = 3600 nella tabella winremote del config.toml, come nell'esempio sopra, per consentire operazioni e trasferimenti più lunghi del timeout predefinito. Usa **una** delle due modalità di registrazione per evitare una voce duplicata. La [documentazione ufficiale OpenAI su MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) descrive i server stdio, config.toml e codex mcp add.
 
+### Altre harness MCP
+
+Se il programma accetta la configurazione JSON `mcpServers`, usa l'esempio stdio. Adatta nome e campi al formato della tua harness e imposta i percorsi assoluti del PC dell'agente. Vale anche per una harness che usa un modello DeepSeek. Il processo deve rimanere attivo con stdin e stdout collegati e la harness deve negoziare MCP e leggere `tools/list`. [Esempio JSON](../examples/mcp-stdio.json)
+
 ## 3. Connetti l'agente e verifica
 
-Fornisci all'agente l'invito mostrato sul PC controllato e chiedigli `bridge_connect` con `invitation`. In alternativa, con la 0.6.0 salva uno screenshot o il PNG sul **PC dell'agente** e usa `bridge_connect_qr` con `image_path` assoluto: un allegato in chat non è automaticamente leggibile dal processo MCP. Il QR può essere in un PNG o JPEG locale. L'adattatore salva sul PC dell'agente una connessione temporanea nel file configurato. Chiedi quindi `windows_info` per verificare connessione e capacità. Se `desktop_supported` è true, `desktop_screenshot` mostra il desktop visibile della sessione del bridge; su Windows precedenti a 10/Server 2016 screenshot e input sono disabilitati.
+Fornisci all'agente l'invito mostrato sul PC controllato e chiedigli `bridge_connect` con `invitation`. Puoi usare anche `bridge_connect_qr` con il percorso assoluto di un PNG o JPEG leggibile sul PC dell'agente. Dopo il pairing verifica la connessione con `windows_info`.
 
-> Usa bridge_connect con l'invito che ti fornisco, oppure bridge_connect_qr con il percorso assoluto del PNG/JPEG locale. Poi esegui windows_info e acquisisci desktop_screenshot soltanto se desktop_supported è true.
+> Usa l’invito o il file QR che ti passo per collegarti via Winremote. Poi esegui `windows_info` e scegli gli strumenti desktop usando `desktop_backends`.
 
 Se vuoi comunicare soltanto l'IP, nella finestra Windows attiva **Ricevi richieste**. Chiedi all'agente `bridge_request_access` con `ip` (porta 8443 per default, `client_label` facoltativa). L'agente mostra il `verification_code` restituito con stato `pending`; confrontalo con quello nella finestra sul PC controllato, controlla IP osservato e privilegi, spunta la casella di conferma e premi **Approva**. Il nome dichiarato non è verificato. L'agente usa quindi `bridge_access_status` con il `request_id` locale; attende almeno `poll_after_secs` fra i controlli e può usare `wait_secs` fra 0 e 25. Finché lo stato è `pending`, non è connesso. Non comunicare password Windows. Le richieste scadono entro 120 secondi; **Rifiuta** o disattivare la ricezione annulla quelle in attesa. I client già collegati restano attivi finché il bridge non si arresta o scade.
 
-L'adattatore 0.6.1 espone **25 strumenti** per pairing, informazioni Windows, screenshot e input desktop, PowerShell, file e cartelle. Per file grandi usa `file_upload` e `file_download` (fino a **10 GiB** per file): `local_path` si riferisce al PC dell'agente, `remote_path` al PC controllato. Usa percorsi assoluti, crea prima le cartelle di destinazione e imposta `overwrite: true` soltanto se vuoi sostituire un file esistente. Per i dettagli degli strumenti vedi il [README](../README.md).
+Per file grandi usa `file_upload` e `file_download`, fino a **10 GiB** per file. `local_path` è sul PC dell'agente e `remote_path` sul PC controllato. Usa percorsi assoluti, crea prima le cartelle di destinazione e imposta `overwrite: true` solo se vuoi sostituire il file. [Catalogo degli strumenti](../README.md#3-lagente-sceglie-gli-strumenti)
 
-Anche un agente basato su DeepSeek o un altro modello può usare il bridge se il suo programma host supporta MCP stdio e avvia l'adattatore; il solo modello non stabilisce la connessione. Il progetto espone propri strumenti MCP per screenshot e input: non collega il motore nativo di Computer Use di Codex al PC remoto. Se qualcosa non funziona, consulta la [guida ai problemi comuni](troubleshooting.md).
+## 4. Scegli il motore desktop
 
-Su Windows moderno, avvia l'EXE Winremote con Cua sul PC controllato. Il bridge seleziona automaticamente Cua quando funziona e usa il proprio motore desktop come fallback. Aggiorna anche il client MCP e controlla che `windows_info` riporti `cua` in `desktop_backends`. L'agente può elencare finestre, leggere il loro albero di accessibilità e attivare i controlli supportati in background. Per il fallback usa gli strumenti Winremote del desktop visibile.
+Leggi `desktop_backends` nella risposta di `windows_info` prima di scegliere gli strumenti. Il primo elemento di `desktop_backends` è il preferito.
 
-Con `desktop_read_text` l’agente può leggere il testo accessibile della finestra in primo piano, oppure solo la selezione con `mode: "selection"`. Il risultato è testo e gli appunti Windows restano disponibili per il normale copia e incolla. Per testo disegnato dentro un’immagine, serve lo screenshot.
+- **Cua**. Usa `desktop_windows` per ottenere la coppia `pid` e `window_id`. Leggi la finestra con `desktop_window_snapshot`. Imposta `include_screenshot: true` quando ti serve anche l'immagine.
+- **Azione in background**. Passa a `desktop_window_invoke` il riferimento `snapshot` più recente e il numero `element`. Il riferimento vale per un'unica azione. Osserva di nuovo la finestra per verificare l'effetto.
+- **Fallback Winremote**. Se Cua manca o un'azione non riesce, verifica l'effetto prima di riprovare. Acquisisci un nuovo `desktop_screenshot` per ricavare le coordinate del desktop prima di usare mouse o tastiera. `desktop_read_text` legge il testo accessibile della finestra in primo piano e con `mode: "selection"` legge la selezione.
+- **Host senza desktop**. Se `desktop_supported` è `false`, puoi usare PowerShell e gli strumenti file. Gli host precedenti alla 0.6.1 che omettono `desktop_backends` espongono il motore Winremote quando `desktop_supported` è `true`.
+
+Gli strumenti desktop richiedono una sessione Windows interattiva e sbloccata. Le immagini arrivano come blocchi MCP di tipo `image` in `content`. I metadati sono nel blocco di testo JSON e, con i protocolli MCP 2025-06-18 e 2025-11-25, anche in `structuredContent`. [Problemi comuni](troubleshooting.md)

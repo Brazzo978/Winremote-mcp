@@ -4,7 +4,7 @@ Bridge Rust portabile per esporre temporaneamente una macchina Windows a Codex o
 
 **Avvio sulla macchina da controllare:** doppio clic su `winremote-mcp.exe`, consenso UAC e finestra nativa con QR e invito breve `IP:CODICE`. Il registro delle attività è integrato nella finestra dalla 0.6.1. Il programma seleziona l'IPv4 della route predefinita, ascolta su TCP 8443 per un'ora e apre una regola firewall limitata a reti Private e LocalSubnet. Le capacità disponibili dipendono dalla versione di Windows; l'agente le legge con `windows_info`.
 
-**Sulla macchina dell'agente:** lo stesso binario esegue un adattatore MCP locale su stdio. Si configura una volta in Codex; il pairing salva una connessione temporanea in un file privato. Non servono account Windows remoti né OpenSSH.
+**Sulla macchina dell'agente** gira l'adattatore MCP Winremote su stdio. Configura il client una volta nella harness e abbina il PC controllato con un invito. L'adattatore salva la connessione temporanea in un file privato.
 
 ## Download e avvio rapido
 
@@ -13,11 +13,11 @@ La versione 0.6.1 riunisce invito QR, richieste e attività del bridge nella ste
 Lo strumento `desktop_read_text` legge il testo accessibile della finestra in primo piano. Usa `mode: "visible"` per il testo esposto come visibile o `mode: "selection"` per quello selezionato. Funziona in una sessione Windows interattiva sbloccata e dipende dal supporto di accessibilità dell'app. Grafica e immagini rimangono a carico di `desktop_screenshot`.
 
 
-La release pubblicata [v0.6.0](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.0) include QR e approvazione locale. Per la nuova lettura del testo serve la 0.6.1 su host e client MCP, seguito dal riavvio del client.
+La [prerelease v0.6.1-rc.1](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.1-rc.1) include le build Cua x64 e ARM64 e la build legacy x64. La release stabile [v0.6.0](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.0) include QR e approvazione locale.
 
 1. Copia l'EXE sul PC Windows da controllare, avvialo e conferma UAC. Lascia aperta la finestra QR.
-2. Sul PC Windows dell'agente, copia lo stesso EXE in un percorso stabile e registra il client MCP.
-3. Nella 0.6.0 passa l'invito per `bridge_connect`, un'immagine PNG/JPEG locale per `bridge_connect_qr`, oppure il solo IP per chiedere accesso con approvazione sul PC Windows.
+2. Sul PC dell'agente, copia una build compatibile della stessa versione in un percorso stabile e registra l'adattatore MCP. [Setup per Codex e altre harness](docs/getting-started.md#2-configura-la-harness-sul-pc-dellagente)
+3. Passa l'invito per `bridge_connect`, un'immagine PNG/JPEG locale per `bridge_connect_qr`, oppure usa il solo IP per chiedere accesso con approvazione sul PC Windows.
 4. L'agente verifica le capacità con `windows_info`. Chiudi il bridge con Ctrl+C, la X della finestra o **Arresta bridge** al termine.
 
 **Guide:** [installazione e configurazione MCP](docs/getting-started.md) · [problemi comuni](docs/troubleshooting.md) · [protocollo](docs/protocol.md) · [verifiche e limiti](docs/validation.md) · [contribuire e compilare](CONTRIBUTING.md) · [changelog](CHANGELOG.md).
@@ -127,13 +127,13 @@ tool_timeout_sec = 3600
 
 Copia il blocco in `~/.codex/config.toml`, sostituendo i percorsi assoluti, o usa le impostazioni MCP dell'app. Riavvia/riconnetti il server MCP dopo la configurazione. Il client può inizializzarsi anche senza host disponibile; gli strumenti restituiscono un errore finché il pairing non è valido.
 
-La configurazione MCP stdio di Codex è descritta nella [documentazione ufficiale](https://developers.openai.com/codex/mcp).
+Per aggiornare un'installazione esistente, cambia `command` se serve e ricarica il server MCP per leggere il nuovo catalogo. [Guida e configurazione per altre harness MCP](docs/getting-started.md#2-configura-la-harness-sul-pc-dellagente)
 
 ### 3. L'agente sceglie gli strumenti
 
 Un prompt iniziale utile:
 
-> Usa gli strumenti winremote per leggere le informazioni della macchina Windows. Poi esegui il lavoro richiesto su quella macchina usando percorsi assoluti Windows.
+> Dopo il pairing esegui `windows_info`. Per lavorare su una finestra usa Cua se è presente in `desktop_backends`. Prima di passare all'input Winremote, osserva il desktop con un nuovo screenshot e verifica l'effetto di eventuali azioni già inviate.
 
 | Strumento | Argomenti |
 |---|---|

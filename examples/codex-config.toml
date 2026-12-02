@@ -1,5 +1,7 @@
 # Replace YOUR_USER and the executable path with absolute paths on the AGENT PC.
-# Merge this table into ~/.codex/config.toml; preserve existing configuration.
+# Merge this table into ~/.codex/config.toml and keep existing settings.
+# Use the 0.6.1 adapter for Cua tools. Reload the MCP server after replacing the executable.
+# Cua itself starts automatically on the controlled PC when the Cua build is used there.
 [mcp_servers.winremote]
 command = 'C:\Tools\Winremote-mcp\winremote-mcp.exe'
 args = ["mcp", "--connection", 'C:\Users\YOUR_USER\AppData\Local\Winremote-mcp\connection.json']
