@@ -9,6 +9,9 @@ pub mod pairing;
 
 mod cua;
 pub mod desktop;
+mod relay;
+#[cfg(all(windows, any(winremote_cua_embedded, winremote_relay_embedded)))]
+mod worker;
 
 pub mod fileshare;
 pub mod transfer;

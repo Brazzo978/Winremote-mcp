@@ -2,7 +2,7 @@
 
 Bridge Rust portabile per esporre temporaneamente una macchina Windows a Codex o a un altro agente tramite MCP.
 
-**Avvio sulla macchina da controllare:** doppio clic su `winremote-mcp.exe`, consenso UAC e finestra nativa con QR e invito breve `IP:CODICE`. Il registro delle attività è integrato nella finestra dalla 0.6.1. Il programma seleziona l'IPv4 della route predefinita, ascolta su TCP 8443 per un'ora e apre una regola firewall limitata a reti Private e LocalSubnet. Le capacità disponibili dipendono dalla versione di Windows; l'agente le legge con `windows_info`.
+**Avvio sulla macchina da controllare:** doppio clic su `winremote-mcp.exe`, consenso UAC e finestra nativa con QR e invito breve `IP:CODICE`. Il registro delle attività è integrato nella finestra dalla 0.6.1. Il programma seleziona l'IPv4 della route predefinita, ascolta per un'ora sulla TCP 8443 o su una porta libera se Windows rifiuta la 8443. La regola firewall usa la porta effettiva ed è limitata a reti Private e LocalSubnet. Le capacità disponibili dipendono dalla versione di Windows; l'agente le legge con `windows_info`.
 
 **Sulla macchina dell'agente** gira l'adattatore MCP Winremote su stdio. Configura il client una volta nella harness e abbina il PC controllato con un invito. L'adattatore salva la connessione temporanea in un file privato.
 
@@ -13,7 +13,7 @@ La versione 0.6.1 riunisce invito QR, richieste e attività del bridge nella ste
 Lo strumento `desktop_read_text` legge il testo accessibile della finestra in primo piano. Usa `mode: "visible"` per il testo esposto come visibile o `mode: "selection"` per quello selezionato. Funziona in una sessione Windows interattiva sbloccata e dipende dal supporto di accessibilità dell'app. Grafica e immagini rimangono a carico di `desktop_screenshot`.
 
 
-La [prerelease v0.6.1-rc.1](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.1-rc.1) include le build Cua x64 e ARM64 e la build legacy x64. La release stabile [v0.6.0](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.6.0) include QR e approvazione locale.
+La [release v0.7.1](https://github.com/Brazzo978/Winremote-mcp/releases/tag/v0.7.1) include il relay nell'EXE per Windows x64. Vedi la [guida al relay](docs/relay.md) per preparare la VPS e la [guida Hermes](docs/hermes.md) per configurare il client MCP e la skill.
 
 1. Copia l'EXE sul PC Windows da controllare, avvialo e conferma UAC. Lascia aperta la finestra QR.
 2. Sul PC dell'agente, copia una build compatibile della stessa versione in un percorso stabile e registra l'adattatore MCP. [Setup per Codex e altre harness](docs/getting-started.md#2-configura-la-harness-sul-pc-dellagente)
@@ -34,11 +34,11 @@ Il binario portabile distribuito nella 0.5.1 è compilato per `x86_64-win7-windo
 | Windows 8/8.1 / Server 2012/2012 R2 | Build dedicata, prova sul sistema da completare | Disabilitati |
 | Windows 10 da 1607 / Server 2016 e successivi | Verificati su Windows moderno | Disponibili con sessione interattiva sbloccata |
 
-`windows_info` riporta `desktop_supported`, `desktop_unavailable_reason` e le sole capacità disponibili per il sistema. Il catalogo MCP del sorgente 0.6.1 ha 25 strumenti. Su un host legacy, le chiamate desktop restituiscono un errore esplicito e gli strumenti per comandi/file continuano a essere disponibili; la finestra QR e consenso è separata dalle capacità di screenshot/input remoto.
+`windows_info` riporta `desktop_supported`, `desktop_unavailable_reason` e le sole capacità disponibili per il sistema. Il catalogo MCP del sorgente 0.7.1 ha 25 strumenti. Su un host legacy, le chiamate desktop restituiscono un errore esplicito e gli strumenti per comandi/file continuano a essere disponibili; la finestra QR e consenso è separata dalle capacità di screenshot/input remoto.
 
 Le API desktop moderne sono risolte a runtime: la loro assenza non impedisce il caricamento dell'EXE. La CI controlla anche gli import della build Windows 7 per rilevare dipendenze statiche incompatibili. Questi controlli non sostituiscono una prova sul sistema operativo di destinazione. Vedi [compatibilità e build legacy](docs/compatibility.md).
 
-## Stato del sorgente 0.6.1
+## Stato del sorgente 0.7.1
 
 Implementato:
 
@@ -53,7 +53,7 @@ Implementato:
 - Avvio di PowerShell sospeso, assegnazione a un Windows Job Object, quindi esecuzione; terminazione dei discendenti a fine comando o timeout.
 - Adattatore MCP con elenco strumenti e risultati strutturati.
 - Finestra nativa all'avvio con doppio clic: QR, invito selezionabile, scadenza, **Copia invito**, **Salva PNG...**, **Arresta bridge** e consenso locale. L'avvio esplicito `host --qr` abilita la stessa finestra.
-- `bridge_connect_qr`: decodifica locale di PNG/JPEG e pairing con l'invito breve contenuto nel QR.
+- `bridge_connect_qr`: decodifica locale di PNG/JPEG e pairing con l'invito contenuto nel QR.
 - `bridge_request_access` e `bridge_access_status`: richiesta tramite IP, confronto del codice e approvazione nella finestra Windows, senza condividere una password.
 
 Gli inviti legacy `wb1_...` restano accettati dal client; il nuovo host stampa soltanto il formato breve. Per usarlo occorre aggiornare sia host sia client MCP.
@@ -93,13 +93,23 @@ Il default del sottocomando `host` è loopback e non apre la finestra; `--qr` la
 
 Arresta con Ctrl+C, la X della finestra o **Arresta bridge**. Dopo la scadenza il listener si chiude. Ogni nuovo avvio genera token e certificato diversi: occorre un nuovo pairing.
 
+#### Accesso diretto da un'altra rete
+
+Avvia Winremote e inserisci nel campo **Indirizzo esterno (IP:porta)** l'ingresso TCP raggiungibile dall'agente. Premi **Applica**. **Copia invito** e **Salva PNG...** restituiscono lo stesso invito con indirizzo LAN, indirizzo esterno e un solo codice. Con l'adattatore aggiornato l'agente prova la LAN e poi l'indirizzo esterno. Per tornare all'invito LAN, svuota il campo e premi **Applica**.
+
+L'indirizzo esterno deve già inoltrare TCP verso il listener Windows. Per esempio, una regola sul router può inoltrare `203.0.113.20:18443` verso `192.168.1.50:8443`. Il firewall Windows deve consentire la connessione dalla macchina dell'agente. La regola automatica resta limitata a `Private / LocalSubnet`.
+
+Per un PC dietro NAT usa la build con il client relay integrato. Inserisci l’IP e la porta della VPS e il token privato, poi premi **Applica**. Più PC possono condividere la stessa porta della VPS. [Configurazione del relay VPS Docker](docs/relay.md)
+
+Il flag `--advertise IP:porta` è disponibile da terminale per pubblicare un singolo indirizzo alternativo nell'invito. `--bind` e `--port` indicano dove ascolta Windows.
+
 ### 2. Macchina di Codex: connessione e pairing
 
 Puoi configurare prima il client MCP e dare l'invito all'agente, chiedendogli di usare lo strumento `bridge_connect`. Il client verifica il server e salva la connessione privata; un nuovo invito sostituisce atomicamente la connessione precedente. Non serve un pairing manuale a ogni avvio.
 
 Con la 0.6.0 puoi passare all'agente un PNG o JPEG contenente il QR e chiedere `bridge_connect_qr` con `image_path`, percorso **assoluto sul PC dell'agente**. Se l'immagine è allegata alla chat ma il processo MCP non può leggerla, salvala prima su quel PC. Il decoder locale accetta solo file regolari PNG/JPEG fino a 8 MiB, immagini fino a 8192 pixel per lato e 16.777.216 pixel totali; ignora QR estranei e rifiuta inviti validi diversi nella stessa immagine. Il pulsante **Salva PNG...** scrive l'invito nel percorso scelto sul PC Windows: tratta quel file come una credenziale e cancellalo quando non serve più. **Copia invito** mette il testo negli appunti solo quando lo premi.
 
-Per chiedere accesso senza comunicare l'invito, mantieni aperta la finestra Windows e attiva **Ricevi richieste**. L'agente chiama `bridge_request_access` con l'IP del PC controllato; la porta predefinita è 8443 e `client_label` è facoltativa. Il risultato `pending` include `verification_code` e un `request_id` locale opaco. Mostra il codice all'utente: sul PC Windows confrontalo con quello nella richiesta, verifica l'IP sorgente osservato e i privilegi indicati, spunta **Confermo che i codici coincidono** e premi **Approva**. Il nome dichiarato dal client non è verificato. Poi l'agente chiama `bridge_access_status` con `request_id`, rispettando `poll_after_secs` (almeno due secondi); `wait_secs` opzionale va da 0 a 25. `pending` non significa connesso. **Rifiuta**, scadenza o disattivazione della ricezione chiudono la richiesta senza creare una connessione. La modalità richiede la finestra: se la UI non si avvia, resta disponibile l'invito testuale.
+Per chiedere accesso senza comunicare l'invito, mantieni aperta la finestra Windows e attiva **Ricevi richieste**. L'agente chiama `bridge_request_access` con l'IP del PC controllato; la porta predefinita è 8443. Se Windows ha scelto un'altra porta, passa quella indicata nella finestra. `client_label` è facoltativa. Il risultato `pending` include `verification_code` e un `request_id` locale opaco. Mostra il codice all'utente: sul PC Windows confrontalo con quello nella richiesta, verifica l'IP sorgente osservato e i privilegi indicati, spunta **Confermo che i codici coincidono** e premi **Approva**. Il nome dichiarato dal client non è verificato. Poi l'agente chiama `bridge_access_status` con `request_id`, rispettando `poll_after_secs` (almeno due secondi); `wait_secs` opzionale va da 0 a 25. `pending` non significa connesso. **Rifiuta**, scadenza o disattivazione della ricezione chiudono la richiesta senza creare una connessione. La modalità richiede la finestra: se la UI non si avvia, resta disponibile l'invito testuale.
 
 Le richieste scadono entro 120 secondi e comunque alla fine della sessione; al massimo quattro sono pendenti, con limite di dieci nuove richieste al minuto e tre per IP. Disattivare **Ricevi richieste** cancella solo le richieste in attesa: i client già connessi conservano il bearer condiviso della sessione. **Arresta bridge** o la scadenza revocano tutti gli accessi; la revoca selettiva per client non è disponibile. Non condividere password Windows o il codice dell'invito per questo flusso.
 
@@ -137,7 +147,7 @@ Un prompt iniziale utile:
 
 | Strumento | Argomenti |
 |---|---|
-| `bridge_connect` | `invitation` (invito breve `IP:CODICE`) |
+| `bridge_connect` | `invitation` (stringa copiata dal bridge) |
 | `bridge_connect_qr` | `image_path` assoluto sul PC dell'agente, PNG/JPEG locale |
 | `bridge_request_access` | `ip` concreto; `port` opzionale (8443), `client_label` opzionale |
 | `bridge_access_status` | `request_id` locale; `wait_secs` opzionale (0–25) |
@@ -181,7 +191,7 @@ Per un trasferimento manuale con lo stesso EXE:
 .\winremote-mcp.exe download --connection "$env:LOCALAPPDATA\Winremote-mcp\connection.json" --remote "C:\Temp\risultato.zip" --local "C:\Downloads\risultato.zip"
 ```
 
-Il listener rimane sulla porta 8443: non servono porte dati aggiuntive. Questa interfaccia fileshare e progettata per MCP/HTTPS; SCP e SFTP richiederebbero un server SSH distinto. Per trasferimenti lunghi imposta `tool_timeout_sec = 3600` nel client MCP; la scadenza effettiva del bridge resta comunque valida.
+I trasferimenti usano la stessa porta del bridge. Questa interfaccia fileshare e progettata per MCP/HTTPS; SCP e SFTP richiederebbero un server SSH distinto. Per trasferimenti lunghi imposta `tool_timeout_sec = 3600` nel client MCP; la scadenza effettiva del bridge resta comunque valida.
 
 ## Screenshot remoto
 

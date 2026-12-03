@@ -1,0 +1,15 @@
+bindPort = 8443
+vhostHTTPSPort = 8443
+log.to = "console"
+
+auth.method = "token"
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/secrets/relay_token"
+
+transport.tls.force = true
+transport.tls.certFile = "/etc/frp/tls/server.crt"
+transport.tls.keyFile = "/etc/frp/tls/server.key"
+
+# Block TCP proxy listeners other than the occupied HTTPS port.
+allowPorts = [{ single = 8443 }]

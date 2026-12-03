@@ -1,6 +1,6 @@
 use crate::{host, platform};
 use anyhow::{bail, Context, Result};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 
 /// Default double-click path: local UAC consent, LAN discovery, one host with all capabilities.
 pub async fn default_host() -> Result<()> {
@@ -23,8 +23,9 @@ pub async fn default_host() -> Result<()> {
             }
             return Ok(());
         }
-        let bind = discover_lan_ip()?;
-        start_host(SocketAddr::new(bind, 8443), 3600, true, true, true).await
+        let bind = SocketAddr::new(discover_lan_ip()?, 8443);
+        let listener = bind_listener(bind, true)?;
+        start_host(listener, 3600, true, true, true, None).await
     }
 }
 
@@ -51,23 +52,64 @@ pub async fn run_host_with_ui(
     require_admin: bool,
     show_ui: bool,
 ) -> Result<()> {
-    start_host(bind, ttl_secs, require_admin, show_ui, false).await
+    run_host_with_endpoint(bind, ttl_secs, require_admin, show_ui, None).await
 }
 
-async fn start_host(
+pub async fn run_host_with_endpoint(
     bind: SocketAddr,
     ttl_secs: u64,
     require_admin: bool,
     show_ui: bool,
-    detach_console: bool,
+    advertise: Option<SocketAddr>,
 ) -> Result<()> {
+    let listener = bind_listener(bind, false)?;
+    start_host(listener, ttl_secs, require_admin, show_ui, false, advertise).await
+}
+
+fn bind_listener(bind: SocketAddr, allow_fallback: bool) -> Result<TcpListener> {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+
+    match TcpListener::bind(bind) {
+        Ok(listener) => Ok(listener),
+        Err(error) if allow_fallback && matches!(error.kind(), AddrInUse | PermissionDenied) => {
+            let listener = TcpListener::bind(SocketAddr::new(bind.ip(), 0)).with_context(|| {
+                format!("bind {bind} failed ({error}); automatic port selection failed")
+            })?;
+            eprintln!(
+                "Cannot listen on {bind} ({error}). Using {}.",
+                listener.local_addr()?
+            );
+            Ok(listener)
+        }
+        Err(error) => Err(error).with_context(|| format!("bind {bind}")),
+    }
+}
+
+async fn start_host(
+    listener: TcpListener,
+    ttl_secs: u64,
+    require_admin: bool,
+    show_ui: bool,
+    detach_console: bool,
+    advertise: Option<SocketAddr>,
+) -> Result<()> {
+    #[cfg(windows)]
+    let bind = listener.local_addr()?;
     #[cfg(windows)]
     let _firewall = if !bind.ip().is_loopback() && platform::is_elevated()? {
         Some(FirewallGuard::create(bind)?)
     } else {
         None
     };
-    host::run_with_ui(bind, ttl_secs, require_admin, show_ui, detach_console).await
+    host::run_with_listener(
+        listener,
+        ttl_secs,
+        require_admin,
+        show_ui,
+        detach_console,
+        advertise,
+    )
+    .await
 }
 
 #[cfg(windows)]
@@ -130,6 +172,25 @@ impl Drop for FirewallGuard {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_start_uses_a_free_port_on_the_same_ip_when_preferred_port_is_occupied() {
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let preferred = occupied.local_addr().unwrap();
+
+        assert!(bind_listener(preferred, false).is_err());
+        let fallback = bind_listener(preferred, true)
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert_eq!(fallback.ip(), preferred.ip());
+        assert_ne!(fallback.port(), preferred.port());
     }
 }
 

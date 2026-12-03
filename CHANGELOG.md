@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+- Relay VPS tramite Docker Compose. Più host possono registrare tunnel sulla stessa porta del relay.
+- Client relay integrato nell'EXE Windows x64. La finestra accetta l'indirizzo del relay e il token privato di registrazione.
+- Inviti testuali e QR con percorso LAN ed esterno. L'adattatore MCP prova la LAN per prima.
+- Se Windows rifiuta la porta 8443, il doppio clic riprova su una porta libera. L'invito e la regola firewall usano la porta effettiva.
+
 ## 0.6.1
 
 - Finestra unica per QR, consenso locale e registro attività.

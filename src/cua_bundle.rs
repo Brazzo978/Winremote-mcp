@@ -1,20 +1,6 @@
-use anyhow::{ensure, Context, Result};
-use flate2::read::GzDecoder;
-use ring::digest::{self, SHA256};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read},
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
-    path::{Path, PathBuf},
-    time::Duration,
-};
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::{
-        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, SECURITY_ATTRIBUTES,
-    },
-    Storage::FileSystem::{CreateDirectoryW, FILE_SHARE_READ},
-};
+use crate::worker::{stage_binary, Directory};
+use anyhow::Result;
+use std::{fs::File, path::Path};
 
 pub(super) const NAMES: [&str; 3] = [
     "cua-driver.exe",
@@ -66,32 +52,15 @@ pub(super) struct Bundle {
 
 impl Bundle {
     pub fn stage() -> Result<Self> {
-        let directory = Directory::create()?;
+        let directory = Directory::create("winremote-cua-driver", &NAMES)?;
         let mut files = Vec::with_capacity(NAMES.len());
         for ((name, payload), (size, expected)) in NAMES.into_iter().zip(PAYLOADS).zip(MANIFEST) {
-            let path = directory.0.join(name);
-            write_binary(&path, payload, size).with_context(|| format!("cannot extract {name}"))?;
-            let mut file = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(path)?;
-            let mut hash = digest::Context::new(&SHA256);
-            let mut buffer = [0; 64 * 1024];
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                hash.update(&buffer[..read]);
-            }
-            let actual = hash
-                .finish()
-                .as_ref()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
-            ensure!(actual == expected, "integrity check failed for {name}");
-            files.push(file);
+            files.push(stage_binary(
+                &directory.path().join(name),
+                payload,
+                size,
+                expected,
+            )?);
         }
         Ok(Self {
             _files: files,
@@ -100,71 +69,6 @@ impl Bundle {
     }
 
     pub fn directory(&self) -> &Path {
-        &self.directory.0
-    }
-}
-
-fn write_binary(path: &Path, payload: &[u8], size: u64) -> Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let count = io::copy(&mut GzDecoder::new(payload).take(size + 1), &mut file)?;
-    ensure!(count == size, "unexpected uncompressed Cua binary size");
-    Ok(())
-}
-
-struct Directory(PathBuf);
-
-impl Directory {
-    fn create() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "winremote-cua-driver-{:032x}",
-            rand::random::<u128>()
-        ));
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // Keep the worker's executable directory private to its owner and SYSTEM.
-        let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let mut descriptor = std::ptr::null_mut();
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                1,
-                &mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        if converted == 0 {
-            return Err(io::Error::last_os_error())
-                .context("cannot create Cua directory security descriptor");
-        }
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        let result = if unsafe { CreateDirectoryW(wide.as_ptr(), &attrs) } == 0 {
-            Err(io::Error::last_os_error()).context("cannot create temporary Cua directory")
-        } else {
-            Ok(Self(path))
-        };
-        unsafe { LocalFree(descriptor) };
-        result
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        // Windows may still be releasing an executable image when its job is closed.
-        // Remove only the three known files from this privately created directory.
-        for _ in 0..5 {
-            for name in NAMES {
-                let _ = fs::remove_file(self.0.join(name));
-            }
-            if fs::remove_dir(&self.0).is_ok() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        self.directory.path()
     }
 }

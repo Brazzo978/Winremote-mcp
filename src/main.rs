@@ -23,6 +23,9 @@ enum Commands {
     /// Print the license and third-party notices for the bundled Cua Driver.
     #[cfg(winremote_cua_embedded)]
     CuaNotices,
+    /// Print the license for the bundled frp relay client.
+    #[cfg(winremote_relay_embedded)]
+    RelayNotices,
     /// Run on the Windows machine being controlled; inherits this process's privileges.
     Host {
         /// A concrete local IP address. Launch without arguments for automatic LAN selection and UAC.
@@ -30,6 +33,9 @@ enum Commands {
         bind: IpAddr,
         #[arg(long, default_value_t = 8443)]
         port: u16,
+        /// Reachable IP:PORT for the invite and QR, for example behind a TCP port forward.
+        #[arg(long, value_name = "IP:PORT")]
+        advertise: Option<SocketAddr>,
         #[arg(long, default_value_t = 3600)]
         ttl_secs: u64,
         /// Require an already elevated process. False permits a deliberately non-admin host.
@@ -96,9 +102,14 @@ async fn run() -> Result<()> {
             "\n",
             include_str!(concat!(env!("OUT_DIR"), "/cua-THIRD_PARTY_NOTICES.md"))
         )),
+        #[cfg(winremote_relay_embedded)]
+        Some(Commands::RelayNotices) => {
+            print!("{}", include_str!(concat!(env!("OUT_DIR"), "/frp-LICENSE")))
+        }
         Some(Commands::Host {
             bind,
             port,
+            advertise,
             ttl_secs,
             require_admin,
             qr,
@@ -112,12 +123,18 @@ async fn run() -> Result<()> {
             if !(1..=86_400).contains(&ttl_secs) {
                 bail!("Lifetime must be between 1 and 86400 seconds");
             }
-            bootstrap::run_host_with_ui(SocketAddr::new(bind, port), ttl_secs, require_admin, qr)
-                .await?;
+            bootstrap::run_host_with_endpoint(
+                SocketAddr::new(bind, port),
+                ttl_secs,
+                require_admin,
+                qr,
+                advertise,
+            )
+            .await?;
         }
         Some(Commands::Pair { connection: path }) => {
             eprintln!(
-                "Paste the IP:CODE invitation and press Enter (treat it as an admin credential)."
+                "Paste the Winremote invitation and press Enter (treat it as an admin credential)."
             );
             let mut invitation = String::new();
             io::stdin()
@@ -132,7 +149,7 @@ async fn run() -> Result<()> {
             let response = connection::http_client(&connection)?
                 .get(format!(
                     "{}/v1/info",
-                    connection.endpoint.trim_end_matches('/')
+                    connection.request_endpoint().trim_end_matches('/')
                 ))
                 .bearer_auth(&connection.token)
                 .send()

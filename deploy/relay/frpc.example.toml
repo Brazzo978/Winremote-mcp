@@ -1,0 +1,20 @@
+# Replace these addresses before starting frpc on the controlled Windows PC.
+serverAddr = "203.0.113.20"
+serverPort = 48443
+
+auth.method = "token"
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "relay-token.txt"
+
+transport.tls.enable = true
+transport.tls.disableCustomTLSFirstByte = false
+transport.tls.trustedCaFile = "server.crt"
+transport.tls.serverName = "203.0.113.20"
+
+[[proxies]]
+name = "winremote"
+type = "https"
+localIP = "192.168.1.50"
+localPort = 8443
+customDomains = ["winremote-peer.invalid"]

@@ -38,10 +38,10 @@ fn valid_short_invite(invitation: &str) -> bool {
     {
         return false;
     }
-    let Ok((endpoint, _)) = pairing::parse_short_invite(invitation) else {
+    let Ok(routes) = pairing::parse_invite_routes(invitation) else {
         return false;
     };
-    let Ok(url) = Url::parse(&endpoint) else {
+    let Ok(url) = Url::parse(&routes.endpoint) else {
         return false;
     };
     if url.scheme() != "https" || url.path() != "/" {

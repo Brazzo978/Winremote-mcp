@@ -32,7 +32,7 @@ use rand::RngCore;
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, TcpListener},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -318,6 +318,8 @@ async fn pair_finish(
     Ok(Json(Connection {
         version: 1,
         endpoint: state.endpoint.clone(),
+        alternate_route: None,
+        relay_name: None,
         token: state.token.clone(),
         certificate_pem: state.certificate_pem.clone(),
         expires_unix: state.expires_unix,
@@ -927,6 +929,8 @@ async fn access_poll(
         response["connection"] = serde_json::to_value(Connection {
             version: 1,
             endpoint: state.endpoint.clone(),
+            alternate_route: None,
+            relay_name: None,
             token: state.token.clone(),
             certificate_pem: state.certificate_pem.clone(),
             expires_unix: state.expires_unix,
@@ -996,6 +1000,29 @@ pub async fn run_with_ui(
     show_ui: bool,
     detach_console: bool,
 ) -> Result<()> {
+    let listener = TcpListener::bind(bind).with_context(|| format!("bind {bind}"))?;
+    run_with_listener(
+        listener,
+        ttl_secs,
+        require_admin,
+        show_ui,
+        detach_console,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_with_listener(
+    listener: TcpListener,
+    ttl_secs: u64,
+    require_admin: bool,
+    show_ui: bool,
+    detach_console: bool,
+    advertise: Option<SocketAddr>,
+) -> Result<()> {
+    if let Some(address) = advertise {
+        pairing::validate_route(address).context("Invalid --advertise address")?;
+    }
     anyhow::ensure!(
         ttl_secs > 0 && ttl_secs <= 24 * 3600,
         "ttl_secs must be between 1 and 86400"
@@ -1012,10 +1039,22 @@ pub async fn run_with_ui(
     let mut secret = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut secret);
     let token = URL_SAFE_NO_PAD.encode(secret);
+    listener.set_nonblocking(true)?;
+    let actual = listener.local_addr()?;
+    let advertised = advertise.unwrap_or(actual);
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
     params
         .subject_alt_names
-        .push(rcgen::SanType::IpAddress(bind.ip()));
+        .push(rcgen::SanType::IpAddress(advertised.ip()));
+    params.subject_alt_names.push(rcgen::SanType::DnsName(
+        crate::connection::ROUTED_TLS_NAME.to_owned().try_into()?,
+    ));
+    let relay_name = format!("wr-{:032x}.invalid", rand::random::<u128>());
+    if crate::relay::AVAILABLE {
+        params
+            .subject_alt_names
+            .push(rcgen::SanType::DnsName(relay_name.clone().try_into()?));
+    }
     let key = rcgen::KeyPair::generate()?;
     let cert = params.self_signed(&key)?;
     let cert_pem = cert.pem();
@@ -1031,12 +1070,9 @@ pub async fn run_with_ui(
     let expires_unix = unix_now()
         .checked_add(ttl_secs)
         .context("expiration overflow")?;
-    let listener = std::net::TcpListener::bind(bind).with_context(|| format!("bind {bind}"))?;
-    listener.set_nonblocking(true)?;
-    let actual = listener.local_addr()?;
-    let endpoint = format!("https://{actual}");
+    let endpoint = format!("https://{advertised}");
     let pairing_code = pairing::generate_code();
-    let invitation = pairing::format_short_invite(actual, &pairing_code)?;
+    let invitation = pairing::format_short_invite(advertised, &pairing_code)?;
     let deadline = Instant::now() + Duration::from_secs(ttl_secs);
     let access = Arc::new(access::AccessManager::new(
         endpoint.clone(),
@@ -1050,6 +1086,10 @@ pub async fn run_with_ui(
         "[{}] Bridge in ascolto su {actual}.",
         utc_clock(unix_now())
     ));
+    if advertised != actual {
+        activity.record(format!("Indirizzo nell'invito {advertised}."));
+        eprintln!("Invitation address: {advertised}; local listener: {actual}.");
+    }
     let state = Arc::new(HostState {
         token,
         activity: activity.clone(),
@@ -1103,6 +1143,8 @@ pub async fn run_with_ui(
     let (mut ui, mut ui_events) = if show_ui {
         match pairing_ui::start(pairing_ui::UiConfig {
             invitation,
+            primary_address: advertised,
+            pairing_code: state.pairing_code.clone(),
             expires_unix,
             activity,
         }) {
@@ -1119,6 +1161,8 @@ pub async fn run_with_ui(
     #[cfg(windows)]
     let console_detached = console_detached && detach_private_console();
     let mut ui_tick = tokio::time::interval(Duration::from_millis(250));
+    let mut starting_relay = None;
+    let mut active_relay: Option<crate::relay::Tunnel> = None;
     tokio::pin!(server);
     let outcome = loop {
         tokio::select! {
@@ -1146,6 +1190,17 @@ pub async fn run_with_ui(
                             state.activity.record(format!("[{}] Access request {} locally.",utc_clock(unix_now()),if approve {"approved"}else{"denied"}));
                         }
                     },
+                    Some(pairing_ui::UiEvent::StartRelay { address, token }) => {
+                        if starting_relay.is_none() && active_relay.is_none() {
+                            state.activity.record("Connessione al relay in corso.".into());
+                            let name = relay_name.clone();
+                            starting_relay = Some(tokio::spawn(async move {
+                                (address, crate::relay::Tunnel::start(actual, address, name, token).await)
+                            }));
+                        } else {
+                            state.activity.record("Un tunnel relay è già attivo o in avvio.".into());
+                        }
+                    },
                     Some(pairing_ui::UiEvent::Stop) => {
                         state.access.shutdown();
                         state.shutdown.send_replace(true);
@@ -1158,6 +1213,25 @@ pub async fn run_with_ui(
                         ui = None;
                         state.activity.record("Pairing window closed unexpectedly; IP access requests disabled.".into());
                     }
+                }
+            },
+            result = async {
+                match starting_relay.as_mut() {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                starting_relay = None;
+                match result {
+                    Ok((address, Ok(tunnel))) => {
+                        active_relay = Some(tunnel);
+                        if let Some(window) = &ui {
+                            window.show_relay(address, relay_name.clone());
+                        }
+                        state.activity.record(format!("Relay connesso su {address}."));
+                    },
+                    Ok((_, Err(error))) => state.activity.record(format!("Relay non disponibile. {error}")),
+                    Err(_) => state.activity.record("Avvio del relay interrotto.".into()),
                 }
             },
             _ = ui_tick.tick(), if ui.is_some() => {
@@ -1176,6 +1250,15 @@ pub async fn run_with_ui(
         window.close();
     }
     state.shutdown.send_replace(true);
+    if let Some(task) = starting_relay {
+        task.abort();
+        if let Ok((_, Ok(tunnel))) = task.await {
+            tunnel.stop().await;
+        }
+    }
+    if let Some(tunnel) = active_relay {
+        tunnel.stop().await;
+    }
     state.cua.stop().await;
     let _ = cleanup_task.await;
     state.uploads.abort_all();

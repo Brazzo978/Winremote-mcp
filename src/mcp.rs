@@ -725,7 +725,8 @@ async fn invoke_tool(
         .map_err(|_| ToolFailure::Execution("connection expired or invalid".into()))?;
     let client = connection::http_client(&connection)
         .map_err(|_| ToolFailure::Execution("secure client unavailable".into()))?;
-    let endpoint = connection.endpoint.trim_end_matches('/');
+    let request_endpoint = connection.request_endpoint();
+    let endpoint = request_endpoint.trim_end_matches('/');
     let (route, body): (&str, Option<Value>) = match &operation {
         Operation::Info => ("/v1/info", None),
         Operation::Cua(request) => ("/v1/desktop/cua", Some(json!(request))),
@@ -954,7 +955,7 @@ async fn finalize_bridge_connection(
     let response = client
         .get(format!(
             "{}/v1/info",
-            connection.endpoint.trim_end_matches('/')
+            connection.request_endpoint().trim_end_matches('/')
         ))
         .bearer_auth(&connection.token)
         .send()
@@ -978,7 +979,7 @@ async fn finalize_bridge_connection(
     tool_success(
         json!({
             "connected": true,
-            "endpoint": connection.endpoint,
+            "endpoint": connection.reached_endpoint(),
             "expires_unix": connection.expires_unix,
             "host": info
         }),
@@ -1155,6 +1156,8 @@ mod access_cache_tests {
                 approved: Some(crate::protocol::Connection {
                     version: 1,
                     endpoint: "https://127.0.0.1:1".into(),
+                    alternate_route: None,
+                    relay_name: None,
                     token: "invalid-test-token".into(),
                     certificate_pem: "invalid-test-certificate".into(),
                     expires_unix,

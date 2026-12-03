@@ -3,14 +3,59 @@ use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{redirect::Policy, Certificate, Client};
 use std::{
+    borrow::Cow,
     fs::{File, OpenOptions},
     io::{Read, Write},
+    net::SocketAddr,
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::{Host, Url};
 
 const MAX_CONNECTION_BYTES: u64 = 32 * 1024;
+/// Reserved name used only with a per-client address override and the host's pinned certificate.
+pub(crate) const ROUTED_TLS_NAME: &str = "winremote-peer.invalid";
+
+impl Connection {
+    pub fn request_endpoint(&self) -> Cow<'_, str> {
+        request_endpoint(
+            &self.endpoint,
+            self.alternate_route,
+            self.relay_name.as_deref(),
+        )
+    }
+
+    pub(crate) fn reached_endpoint(&self) -> Cow<'_, str> {
+        match self.alternate_route {
+            Some(address) => format!("https://{address}").into(),
+            None => self.endpoint.as_str().into(),
+        }
+    }
+}
+
+fn request_endpoint<'a>(
+    endpoint: &'a str,
+    alternate_route: Option<SocketAddr>,
+    relay_name: Option<&str>,
+) -> Cow<'a, str> {
+    let name = relay_name.unwrap_or(ROUTED_TLS_NAME);
+    match alternate_route {
+        Some(address) => format!("https://{name}:{}", address.port()).into(),
+        None => endpoint.into(),
+    }
+}
+
+fn route_client(
+    builder: reqwest::ClientBuilder,
+    alternate_route: Option<SocketAddr>,
+    relay_name: Option<&str>,
+) -> Result<Client> {
+    let builder = match alternate_route {
+        Some(address) => builder.resolve(relay_name.unwrap_or(ROUTED_TLS_NAME), address),
+        None => builder,
+    };
+    Ok(builder.build()?)
+}
 
 pub fn now_unix() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
@@ -44,6 +89,15 @@ pub fn ensure_valid(connection: &Connection) -> Result<()> {
             if !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast() => {}
         Some(Host::Ipv6(ip)) if !ip.is_unspecified() && !ip.is_multicast() => {}
         _ => bail!("Endpoint must identify a concrete IP address"),
+    }
+    if let Some(address) = connection.alternate_route {
+        crate::pairing::validate_route(address)?;
+    }
+    if let Some(name) = &connection.relay_name {
+        anyhow::ensure!(
+            connection.alternate_route.is_some() && crate::pairing::valid_relay_name(name),
+            "Invalid relay connection"
+        );
     }
     if connection.certificate_pem.len() > 16 * 1024 {
         bail!("Certificate too large");
@@ -87,7 +141,7 @@ pub fn load(path: &Path) -> Result<Connection> {
 pub fn http_client(connection: &Connection) -> Result<Client> {
     ensure_valid(connection)?;
     let certificate = Certificate::from_pem(connection.certificate_pem.as_bytes())?;
-    Ok(Client::builder()
+    let builder = Client::builder()
         .use_rustls_tls()
         .tls_built_in_root_certs(false)
         .add_root_certificate(certificate)
@@ -95,8 +149,12 @@ pub fn http_client(connection: &Connection) -> Result<Client> {
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(130))
-        .build()?)
+        .timeout(Duration::from_secs(130));
+    route_client(
+        builder,
+        connection.alternate_route,
+        connection.relay_name.as_deref(),
+    )
 }
 
 /// Creates a new credential file. Existing credentials are never silently replaced.
@@ -204,14 +262,37 @@ pub fn replace(path: &Path, connection: &Connection) -> Result<()> {
 /// Resolve a short invitation by authenticating a fresh TLS identity before accepting credentials.
 /// Legacy certificate-bearing invitations remain supported.
 pub async fn resolve_invitation(invitation: &str) -> Result<Connection> {
-    use crate::pairing::{self, Challenge, ChallengeRequest, FinishRequest};
     if invitation.trim().starts_with("wb1_") {
         return parse_invitation(invitation);
     }
     if invitation.len() > 512 {
         bail!("Invitation too large");
     }
-    let (endpoint, code) = pairing::parse_short_invite(invitation)?;
+    let routes = crate::pairing::parse_invite_routes(invitation)?;
+    let primary = resolve_route(&routes.endpoint, None, None, &routes.code).await;
+    match (primary, routes.alternate) {
+        (Ok(connection), _) => Ok(connection),
+        (Err(_), Some(address)) => {
+            resolve_route(
+                &routes.endpoint,
+                Some(address),
+                routes.relay_name.as_deref(),
+                &routes.code,
+            )
+            .await
+        }
+        (Err(error), None) => Err(error),
+    }
+}
+
+async fn resolve_route(
+    endpoint: &str,
+    alternate_route: Option<SocketAddr>,
+    relay_name: Option<&str>,
+    code: &str,
+) -> Result<Connection> {
+    use crate::pairing::{self, Challenge, ChallengeRequest, FinishRequest};
+    let address = request_endpoint(endpoint, alternate_route, relay_name);
     // This client is used ONLY for a public, credential-free challenge. Its response
     // is untrusted until the invitation code authenticates the complete TLS identity.
     let bootstrap = Client::builder()
@@ -221,12 +302,12 @@ pub async fn resolve_invitation(invitation: &str) -> Result<Connection> {
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(10))
-        .build()?;
+        .timeout(Duration::from_secs(10));
+    let bootstrap = route_client(bootstrap, alternate_route, relay_name)?;
     let client_nonce = pairing::new_nonce();
     let challenge: Challenge = bounded_json(
         bootstrap
-            .post(format!("{endpoint}/v1/pair/challenge"))
+            .post(format!("{address}/v1/pair/challenge"))
             .json(&ChallengeRequest {
                 client_nonce: client_nonce.clone(),
             })
@@ -238,22 +319,24 @@ pub async fn resolve_invitation(invitation: &str) -> Result<Connection> {
     if challenge.endpoint != endpoint || challenge.expires_unix <= now_unix()? {
         bail!("Pairing endpoint mismatch or invitation expired");
     }
-    pairing::verify_server(&code, &client_nonce, &challenge)
+    pairing::verify_server(code, &client_nonce, &challenge)
         .context("Wrong pairing code or untrusted host")?;
     // Temporary validated identity uses a placeholder token; no credential is sent
     // until the pinned TLS connection proves possession of the authenticated key.
     let identity = Connection {
         version: 1,
-        endpoint: endpoint.clone(),
+        endpoint: endpoint.to_owned(),
+        alternate_route,
+        relay_name: relay_name.map(str::to_owned),
         token: URL_SAFE_NO_PAD.encode([0u8; 32]),
         certificate_pem: challenge.certificate_pem.clone(),
         expires_unix: challenge.expires_unix,
     };
     let client = http_client(&identity)?;
-    let proof = pairing::client_proof(&code, &client_nonce, &challenge)?;
-    let connection: Connection = bounded_json(
+    let proof = pairing::client_proof(code, &client_nonce, &challenge)?;
+    let mut connection: Connection = bounded_json(
         client
-            .post(format!("{endpoint}/v1/pair/finish"))
+            .post(format!("{}/v1/pair/finish", identity.request_endpoint()))
             .json(&FinishRequest {
                 client_nonce,
                 server_nonce: challenge.server_nonce,
@@ -266,11 +349,15 @@ pub async fn resolve_invitation(invitation: &str) -> Result<Connection> {
     .await?;
     ensure_valid(&connection)?;
     if connection.endpoint != identity.endpoint
+        || connection.alternate_route.is_some()
+        || connection.relay_name.is_some()
         || connection.certificate_pem != identity.certificate_pem
         || connection.expires_unix != identity.expires_unix
     {
         bail!("Pairing identity changed");
     }
+    connection.alternate_route = alternate_route;
+    connection.relay_name = identity.relay_name;
     Ok(connection)
 }
 
@@ -298,6 +385,8 @@ mod tests {
         Connection {
             version: 1,
             endpoint: "https://127.0.0.1:8443".into(),
+            alternate_route: None,
+            relay_name: None,
             token: URL_SAFE_NO_PAD.encode([17u8; 32]),
             certificate_pem: cert.cert.pem(),
             expires_unix: now_unix().unwrap() + 3600,

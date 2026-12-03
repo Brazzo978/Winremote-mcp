@@ -138,7 +138,7 @@ mod windows {
                 .kill_on_drop(true)
                 .spawn()
                 .context("cannot start the portable Cua Driver")?;
-            let job = child_job(&child)?;
+            let job = crate::worker::child_job(&child)?;
             let input = child
                 .stdin
                 .take()
@@ -360,41 +360,5 @@ mod windows {
             "Cua target window no longer belongs to the specified process"
         );
         Ok(())
-    }
-
-    #[cfg(winremote_cua_embedded)]
-    fn child_job(child: &Child) -> Result<OwnedHandle> {
-        use std::os::windows::io::FromRawHandle;
-        use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-
-        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if handle.is_null() {
-            return Err(std::io::Error::last_os_error()).context("cannot create Cua process job");
-        }
-        let job = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let process = child
-            .raw_handle()
-            .context("Cua process handle is unavailable")?;
-        let configured = unsafe {
-            SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of_val(&limits) as u32,
-            )
-        };
-        let assigned = configured != 0
-            && unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } != 0;
-        if !assigned {
-            return Err(std::io::Error::last_os_error())
-                .context("cannot supervise the Cua process");
-        }
-        Ok(job)
     }
 }

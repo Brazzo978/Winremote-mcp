@@ -1,6 +1,7 @@
 //! Native invitation and local-access UI. Every HWND is owned by the UI thread.
 
 use anyhow::{bail, Result};
+use std::net::SocketAddr;
 use tokio::sync::mpsc;
 
 #[derive(Default)]
@@ -31,6 +32,8 @@ impl ActivityLog {
 
 pub struct UiConfig {
     pub invitation: String,
+    pub primary_address: std::net::SocketAddr,
+    pub pairing_code: String,
     pub expires_unix: u64,
     pub activity: std::sync::Arc<ActivityLog>,
 }
@@ -39,6 +42,7 @@ pub enum UiEvent {
     Stop,
     SetAccessEnabled(bool),
     Decide { request_id: String, approve: bool },
+    StartRelay { address: SocketAddr, token: String },
 }
 
 #[derive(Clone)]
@@ -62,6 +66,7 @@ pub fn start(_config: UiConfig) -> Result<(UiHandle, mpsc::UnboundedReceiver<UiE
 #[cfg(not(windows))]
 impl UiHandle {
     pub fn show_requests(&self, _prompts: Vec<AccessPrompt>) {}
+    pub fn show_relay(&self, _address: SocketAddr, _name: String) {}
     pub fn close(&self) {}
 }
 
@@ -87,8 +92,8 @@ mod win {
         Foundation::{GlobalFree, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
-            GetStockObject, SetBkColor, SetTextColor, UpdateWindow, DEFAULT_GUI_FONT, HBRUSH, HDC,
-            HFONT, PAINTSTRUCT,
+            GetStockObject, InvalidateRect, SetBkColor, SetTextColor, UpdateWindow,
+            DEFAULT_GUI_FONT, HBRUSH, HDC, HFONT, PAINTSTRUCT,
         },
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -106,16 +111,16 @@ mod win {
             Input::KeyboardAndMouse::EnableWindow,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-                GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, MessageBoxW,
-                PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
-                SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW,
-                BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW,
-                ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GWLP_USERDATA,
-                IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-                WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-                WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW,
-                WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-                WS_VISIBLE, WS_VSCROLL,
+                GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
+                GetWindowTextW, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage,
+                RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowTextW,
+                ShowWindow, TranslateMessage, UnregisterClassW, BM_GETCHECK, BM_SETCHECK,
+                BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+                ES_MULTILINE, ES_READONLY, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MSG,
+                SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WM_APP, WM_CLOSE, WM_COMMAND,
+                WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_NCCREATE,
+                WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
+                WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
             },
         },
     };
@@ -127,6 +132,10 @@ mod win {
     pub const ID_CONFIRM: usize = 105;
     pub const ID_APPROVE: usize = 106;
     pub const ID_DENY: usize = 107;
+    const ID_ROUTE_EDIT: usize = 109;
+    const ID_ROUTE_APPLY: usize = 110;
+    const ID_INVITATION: usize = 111;
+    const ID_RELAY_TOKEN: usize = 112;
     const WAKE: u32 = WM_APP + 1;
     const TIMER: usize = 1;
     const BACKGROUND: u32 = 0x00F7F2EE;
@@ -137,6 +146,7 @@ mod win {
 
     enum Command {
         Requests(Vec<AccessPrompt>),
+        RelayReady(SocketAddr, String),
         Close,
     }
 
@@ -164,6 +174,9 @@ mod win {
                         .retain(|item| !matches!(item, Command::Requests(_)));
                     guard.queue.push_back(Command::Requests(prompts));
                 }
+                Command::RelayReady(address, name) => {
+                    guard.queue.push_back(Command::RelayReady(address, name))
+                }
                 Command::Close => {
                     guard.closing = true;
                     guard.queue.clear();
@@ -186,6 +199,10 @@ mod win {
         pub fn show_requests(&self, mut prompts: Vec<AccessPrompt>) {
             prompts.truncate(4);
             self.shared.send(Command::Requests(prompts));
+        }
+
+        pub fn show_relay(&self, address: SocketAddr, name: String) {
+            self.shared.send(Command::RelayReady(address, name));
         }
 
         pub fn close(&self) {
@@ -213,6 +230,9 @@ mod win {
         events: mpsc::UnboundedSender<UiEvent>,
         shared: Arc<Shared>,
         invitation_edit: HWND,
+        route_edit: HWND,
+        relay_token: HWND,
+        active_relay: Option<(SocketAddr, String)>,
         title: HWND,
         activity_edit: HWND,
         activity_text: String,
@@ -397,6 +417,9 @@ mod win {
                 events,
                 shared: shared.clone(),
                 invitation_edit: null_mut(),
+                route_edit: null_mut(),
+                relay_token: null_mut(),
+                active_relay: None,
                 title: null_mut(),
                 activity_edit: null_mut(),
                 activity_text: String::new(),
@@ -420,7 +443,8 @@ mod win {
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
             let width = 850.min((screen_w - 16).max(560));
-            let height = 590.min((screen_h - 50).max(490));
+            let relay_space = if crate::relay::AVAILABLE { 44 } else { 0 };
+            let height = (640 + relay_space).min((screen_h - 50).max(540 + relay_space));
             let title = wide("Winremote MCP");
             let hwnd = CreateWindowExW(
                 0,
@@ -508,6 +532,17 @@ mod win {
                             show_error(hwnd, &error.to_string());
                         }
                     }
+                } else if id == ID_ROUTE_APPLY {
+                    let result = apply_route(&mut *ptr);
+                    match result {
+                        Ok(Some((edit, invite))) => {
+                            set_text(edit, &invite);
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                        Ok(None) => {}
+                        Err(error) if IsWindow(hwnd) != 0 => show_error(hwnd, &error.to_string()),
+                        Err(_) => {}
+                    }
                 } else {
                     let close = command(hwnd, &mut *ptr, id);
                     if close {
@@ -535,6 +570,7 @@ mod win {
                 0
             }
             WAKE => {
+                let mut updated_invite = None;
                 let close = {
                     let state = &mut *ptr;
                     let commands = {
@@ -548,6 +584,19 @@ mod win {
                                 state.prompts = prompts;
                                 refresh(hwnd, state);
                             }
+                            Command::RelayReady(address, name) if !state.closing => {
+                                if let Ok(invite) = crate::pairing::format_relay_invite(
+                                    state.config.primary_address,
+                                    address,
+                                    &name,
+                                    &state.config.pairing_code,
+                                ) {
+                                    state.active_relay = Some((address, name));
+                                    if let Ok(edit) = set_invitation(state, invite) {
+                                        updated_invite = Some(edit);
+                                    }
+                                }
+                            }
                             Command::Close => {
                                 state.closing = true;
                                 break;
@@ -559,6 +608,9 @@ mod win {
                 };
                 if close {
                     DestroyWindow(hwnd);
+                } else if let Some((edit, invite)) = updated_invite {
+                    set_text(edit, &invite);
+                    InvalidateRect(hwnd, null(), 0);
                 }
                 0
             }
@@ -659,6 +711,7 @@ mod win {
                 id,
             )
         };
+        let relay_space = if crate::relay::AVAILABLE { 44 } else { 0 };
         let x = layout.split + 28;
         let right = layout.width - x - 30;
         let left = layout.split - 33;
@@ -678,7 +731,7 @@ mod win {
             278,
             left,
             23,
-            0,
+            ID_INVITATION,
         );
         let half = (left - 8) / 2;
         button("Copia invito", 28, 308, half, ID_COPY);
@@ -712,7 +765,36 @@ mod win {
         state.approve = button("Approva", x, 308, 89, ID_APPROVE);
         state.deny = button("Rifiuta", x + 98, 308, 89, ID_DENY);
 
-        label("Attività", 28, 369, layout.width - 56, 22);
+        label("Indirizzo esterno (IP:porta)", x, 342, right, 22);
+        state.route_edit = add(
+            "EDIT",
+            crate::relay::default_address(),
+            ES_AUTOHSCROLL as u32 | WS_TABSTOP,
+            x,
+            367,
+            right - 91,
+            24,
+            ID_ROUTE_EDIT,
+        );
+        button("Applica", x + right - 82, 365, 82, ID_ROUTE_APPLY);
+
+        if crate::relay::AVAILABLE {
+            label("Token privato del relay", x, 395, right, 21);
+            state.relay_token = add(
+                "EDIT",
+                "",
+                ES_AUTOHSCROLL as u32
+                    | windows_sys::Win32::UI::WindowsAndMessaging::ES_PASSWORD as u32
+                    | WS_TABSTOP,
+                x,
+                416,
+                right,
+                23,
+                ID_RELAY_TOKEN,
+            );
+        }
+
+        label("Attività", 28, 419 + relay_space, layout.width - 56, 22);
         state.activity_edit = add(
             "EDIT",
             "",
@@ -722,9 +804,9 @@ mod win {
                 | WS_VSCROLL
                 | WS_TABSTOP,
             28,
-            393,
+            443 + relay_space,
             layout.width - 56,
-            (layout.height - 422).max(24),
+            (layout.height - 472 - relay_space).max(24),
             108,
         );
         refresh(hwnd, state);
@@ -797,6 +879,65 @@ mod win {
         EnableWindow(state.approve, i32::from(shown && checked));
     }
 
+    unsafe fn get_field(edit: HWND, capacity: usize) -> Result<String> {
+        if edit.is_null() {
+            return Ok(String::new());
+        }
+        let length = GetWindowTextLengthW(edit);
+        anyhow::ensure!(
+            (length as usize) < capacity,
+            "Il valore inserito è troppo lungo."
+        );
+        let mut buffer = vec![0u16; capacity];
+        let length = GetWindowTextW(edit, buffer.as_mut_ptr(), capacity as i32);
+        Ok(String::from_utf16_lossy(&buffer[..length as usize])
+            .trim()
+            .to_owned())
+    }
+
+    fn set_invitation(state: &mut State, invite: String) -> Result<(HWND, String)> {
+        let qr = matrix(&invite)?;
+        state.qr = qr;
+        state.config.invitation = invite.clone();
+        Ok((state.invitation_edit, invite))
+    }
+
+    unsafe fn apply_route(state: &mut State) -> Result<Option<(HWND, String)>> {
+        let text = get_field(state.route_edit, 65)?;
+        let token = get_field(state.relay_token, 129)?;
+        let primary = state.config.primary_address;
+        let code = &state.config.pairing_code;
+        let invite = if text.is_empty() && token.is_empty() {
+            crate::pairing::format_short_invite(primary, code)?
+        } else {
+            let alternative = text.parse().map_err(|_| {
+                anyhow::anyhow!(
+                    "Inserisci un indirizzo IP e una porta, ad esempio 203.0.113.20:48443."
+                )
+            })?;
+            if !token.is_empty() {
+                crate::pairing::validate_route(alternative)?;
+                anyhow::ensure!(
+                    alternative != primary,
+                    "L'indirizzo esterno deve essere diverso da quello LAN."
+                );
+                state.events.send(UiEvent::StartRelay {
+                    address: alternative,
+                    token,
+                })?;
+                set_text(state.relay_token, "");
+                return Ok(None);
+            }
+            match state.active_relay.as_ref() {
+                Some((address, name)) if *address == alternative => {
+                    crate::pairing::format_relay_invite(primary, alternative, name, code)?
+                }
+                _ => crate::pairing::format_dual_invite(primary, alternative, code)?,
+            }
+        };
+        set_invitation(state, invite).map(Some)
+    }
+
     unsafe fn command(hwnd: HWND, state: &mut State, id: usize) -> bool {
         match id {
             ID_STOP => {
@@ -865,11 +1006,11 @@ mod win {
                 left: layout.split + 15,
                 top: 79,
                 right: layout.width - 16,
-                bottom: 349,
+                bottom: 399 + if crate::relay::AVAILABLE { 44 } else { 0 },
             },
             RECT {
                 left: 16,
-                top: 359,
+                top: 409 + if crate::relay::AVAILABLE { 44 } else { 0 },
                 right: layout.width - 16,
                 bottom: layout.height - 16,
             },

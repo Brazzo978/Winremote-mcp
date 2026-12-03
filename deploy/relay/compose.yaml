@@ -1,0 +1,19 @@
+services:
+  relay:
+    image: ghcr.io/fatedier/frps:v0.72.0
+    command: ["-c", "/etc/frp/frps.toml"]
+    restart: unless-stopped
+    ports:
+      - "48443:8443/tcp"
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+      - ./tls:/etc/frp/tls:ro
+    secrets:
+      - relay_token
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+secrets:
+  relay_token:
+    file: ./relay-token.txt

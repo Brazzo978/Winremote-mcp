@@ -10,6 +10,10 @@ pub const MAX_TIMEOUT_SECS: u64 = 120;
 pub struct Connection {
     pub version: u32,
     pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate_route: Option<std::net::SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_name: Option<String>,
     pub token: String,
     pub certificate_pem: String,
     pub expires_unix: u64,

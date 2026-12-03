@@ -65,7 +65,11 @@ fn digest_hex(context: ShaContext) -> String {
 }
 
 fn route(connection: &Connection, path: &str) -> String {
-    format!("{}{}", connection.endpoint.trim_end_matches('/'), path)
+    format!(
+        "{}{}",
+        connection.request_endpoint().trim_end_matches('/'),
+        path
+    )
 }
 
 async fn checked(response: Response) -> Result<Response> {

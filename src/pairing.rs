@@ -157,6 +157,117 @@ pub fn verify_client(
     )
 }
 
+const DUAL_PREFIX: &str = "wr2|";
+
+pub(crate) fn validate_route(address: std::net::SocketAddr) -> Result<()> {
+    let ip = address.ip();
+    ensure!(
+        address.port() != 0
+            && !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
+            && !matches!(address, std::net::SocketAddr::V6(address) if address.scope_id() != 0),
+        "Use a concrete IP address and a nonzero port"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn format_dual_invite(
+    primary: std::net::SocketAddr,
+    alternate: std::net::SocketAddr,
+    code: &str,
+) -> Result<String> {
+    validate_route(primary)?;
+    validate_route(alternate)?;
+    ensure!(
+        primary != alternate,
+        "Choose an alternate address different from the primary address"
+    );
+    ensure!(valid_code(code), "invalid pairing code");
+    Ok(format!("{DUAL_PREFIX}{primary}|{alternate}|{code}"))
+}
+
+pub(crate) fn valid_relay_name(name: &str) -> bool {
+    name.strip_prefix("wr-")
+        .and_then(|name| name.strip_suffix(".invalid"))
+        .is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn format_relay_invite(
+    primary: std::net::SocketAddr,
+    alternate: std::net::SocketAddr,
+    name: &str,
+    code: &str,
+) -> Result<String> {
+    validate_route(primary)?;
+    validate_route(alternate)?;
+    ensure!(
+        primary != alternate && valid_relay_name(name) && valid_code(code),
+        "Invalid relay invitation"
+    );
+    Ok(format!("wr3|{primary}|{alternate}|{name}|{code}"))
+}
+
+pub(crate) struct InvitationRoutes {
+    pub endpoint: String,
+    pub alternate: Option<std::net::SocketAddr>,
+    pub relay_name: Option<String>,
+    pub code: String,
+}
+
+pub(crate) fn parse_invite_routes(input: &str) -> Result<InvitationRoutes> {
+    let input = input.trim();
+    let mut fields = input.split('|');
+    let kind = fields.next().unwrap_or_default();
+    if matches!(kind, "wr2" | "wr3") {
+        let primary: std::net::SocketAddr = fields
+            .next()
+            .context("Missing invitation address")?
+            .parse()
+            .context("Invalid primary address")?;
+        let alternate = fields
+            .next()
+            .context("Missing alternate address")?
+            .parse()
+            .context("Invalid alternate address")?;
+        validate_route(primary)?;
+        validate_route(alternate)?;
+        ensure!(
+            primary != alternate,
+            "Invitation contains duplicate addresses"
+        );
+        let relay_name = if kind == "wr3" {
+            let name = fields.next().context("Missing relay name")?;
+            ensure!(valid_relay_name(name), "Invalid relay name");
+            Some(name.to_owned())
+        } else {
+            None
+        };
+        let code = fields.next().context("Missing invitation code")?;
+        ensure!(
+            valid_code(code) && fields.next().is_none(),
+            "invalid 16-character pairing code"
+        );
+        return Ok(InvitationRoutes {
+            endpoint: format!("https://{primary}"),
+            alternate: Some(alternate),
+            relay_name,
+            code: code.to_owned(),
+        });
+    }
+    let (endpoint, code) = parse_short_invite(input)?;
+    Ok(InvitationRoutes {
+        endpoint,
+        alternate: None,
+        relay_name: None,
+        code,
+    })
+}
+
 pub fn format_short_invite(address: std::net::SocketAddr, code: &str) -> Result<String> {
     ensure!(valid_code(code), "invalid pairing code");
     Ok(match address {
