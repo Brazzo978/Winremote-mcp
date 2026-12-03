@@ -443,7 +443,11 @@ mod win {
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
             let width = 850.min((screen_w - 16).max(560));
-            let relay_space = if crate::relay::AVAILABLE { 44 } else { 0 };
+            let relay_space = if crate::relay::show_token_field() {
+                44
+            } else {
+                0
+            };
             let height = (640 + relay_space).min((screen_h - 50).max(540 + relay_space));
             let title = wide("Winremote MCP");
             let hwnd = CreateWindowExW(
@@ -711,7 +715,11 @@ mod win {
                 id,
             )
         };
-        let relay_space = if crate::relay::AVAILABLE { 44 } else { 0 };
+        let relay_space = if crate::relay::show_token_field() {
+            44
+        } else {
+            0
+        };
         let x = layout.split + 28;
         let right = layout.width - x - 30;
         let left = layout.split - 33;
@@ -765,10 +773,10 @@ mod win {
         state.approve = button("Approva", x, 308, 89, ID_APPROVE);
         state.deny = button("Rifiuta", x + 98, 308, 89, ID_DENY);
 
-        label("Indirizzo esterno (IP:porta)", x, 342, right, 22);
+        label("Indirizzo esterno (IP o IP:porta)", x, 342, right, 22);
         state.route_edit = add(
             "EDIT",
-            crate::relay::default_address(),
+            "",
             ES_AUTOHSCROLL as u32 | WS_TABSTOP,
             x,
             367,
@@ -778,7 +786,7 @@ mod win {
         );
         button("Applica", x + right - 82, 365, 82, ID_ROUTE_APPLY);
 
-        if crate::relay::AVAILABLE {
+        if crate::relay::show_token_field() {
             label("Token privato del relay", x, 395, right, 21);
             state.relay_token = add(
                 "EDIT",
@@ -910,11 +918,23 @@ mod win {
         let invite = if text.is_empty() && token.is_empty() {
             crate::pairing::format_short_invite(primary, code)?
         } else {
-            let alternative = text.parse().map_err(|_| {
-                anyhow::anyhow!(
-                    "Inserisci un indirizzo IP e una porta, ad esempio 203.0.113.20:48443."
-                )
-            })?;
+            let alternative = text
+                .parse::<SocketAddr>()
+                .or_else(|_| {
+                    text.parse()
+                        .map(|ip| SocketAddr::new(ip, crate::relay::DEFAULT_PORT))
+                })
+                .map_err(|_| anyhow::anyhow!("Inserisci un IP o un indirizzo IP:porta."))?;
+            let active_name = state
+                .active_relay
+                .as_ref()
+                .filter(|(address, _)| *address == alternative)
+                .map(|(_, name)| name.as_str());
+            let token = if token.is_empty() && active_name.is_none() {
+                crate::relay::bundled_token().to_owned()
+            } else {
+                token
+            };
             if !token.is_empty() {
                 crate::pairing::validate_route(alternative)?;
                 anyhow::ensure!(
@@ -925,11 +945,13 @@ mod win {
                     address: alternative,
                     token,
                 })?;
-                set_text(state.relay_token, "");
+                if !state.relay_token.is_null() {
+                    set_text(state.relay_token, "");
+                }
                 return Ok(None);
             }
-            match state.active_relay.as_ref() {
-                Some((address, name)) if *address == alternative => {
+            match active_name {
+                Some(name) => {
                     crate::pairing::format_relay_invite(primary, alternative, name, code)?
                 }
                 _ => crate::pairing::format_dual_invite(primary, alternative, code)?,
@@ -1006,11 +1028,21 @@ mod win {
                 left: layout.split + 15,
                 top: 79,
                 right: layout.width - 16,
-                bottom: 399 + if crate::relay::AVAILABLE { 44 } else { 0 },
+                bottom: 399
+                    + if crate::relay::show_token_field() {
+                        44
+                    } else {
+                        0
+                    },
             },
             RECT {
                 left: 16,
-                top: 409 + if crate::relay::AVAILABLE { 44 } else { 0 },
+                top: 409
+                    + if crate::relay::show_token_field() {
+                        44
+                    } else {
+                        0
+                    },
                 right: layout.width - 16,
                 bottom: layout.height - 16,
             },

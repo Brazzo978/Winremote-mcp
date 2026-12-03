@@ -3,8 +3,24 @@ use std::net::SocketAddr;
 
 pub(crate) const AVAILABLE: bool = cfg!(all(windows, winremote_relay_embedded));
 
-pub(crate) fn default_address() -> &'static str {
-    option_env!("WINREMOTE_PINNED_RELAY").unwrap_or("")
+#[cfg(windows)]
+pub(crate) const DEFAULT_PORT: u16 = 48_443;
+
+#[cfg(windows)]
+pub(crate) fn bundled_token() -> &'static str {
+    #[cfg(winremote_relay_embedded)]
+    {
+        include_str!(concat!(env!("OUT_DIR"), "/relay-token.txt"))
+    }
+    #[cfg(not(winremote_relay_embedded))]
+    {
+        ""
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn show_token_field() -> bool {
+    AVAILABLE && bundled_token().is_empty()
 }
 
 #[cfg(not(all(windows, winremote_relay_embedded)))]
@@ -131,12 +147,11 @@ mod embedded {
         let root = directory.path();
         let binary = stage_binary(&root.join("frpc.exe"), PAYLOAD, 17_431_040, FRPC_SHA256)?;
         write_file(&root.join("relay-token.txt"), token.as_bytes())?;
-        let trust = if default_address().parse::<SocketAddr>().ok() == Some(remote) {
-            ensure!(!PINNED_CERT.is_empty(), "Missing relay trust anchor");
+        let trust = if PINNED_CERT.is_empty() {
+            "transport.tls.useSystemCa = true"
+        } else {
             write_file(&root.join("relay-cert.pem"), PINNED_CERT)?;
             "transport.tls.trustedCaFile = \"relay-cert.pem\""
-        } else {
-            "transport.tls.useSystemCa = true"
         };
         let settings = format!(
             r#"serverAddr = "{remote_ip}"

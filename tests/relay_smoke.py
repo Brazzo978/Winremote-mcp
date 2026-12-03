@@ -9,7 +9,7 @@ from approval_smoke import ID_STOP, Mcp, USER, capture_window_png, choose_port, 
 from smoke import next_line, reader, stop, temporary_directory
 
 
-def launch(exe, work, diagnostic, address, token, unused_ip):
+def launch(exe, work, diagnostic, address, token, unused_ip, *, embedded_token, omit_port=False):
     port = choose_port()
     primary = f"{unused_ip}:{port}"
     host = subprocess.Popen(
@@ -26,9 +26,13 @@ def launch(exe, work, diagnostic, address, token, unused_ip):
         apply = USER.GetDlgItem(hwnd, 110)
         invite_edit = USER.GetDlgItem(hwnd, 111)
         token_edit = USER.GetDlgItem(hwnd, 112)
-        assert address_edit and apply and invite_edit and token_edit, "bundled relay controls unavailable"
-        set_edit_text(address_edit, address)
-        set_edit_text(token_edit, token)
+        assert address_edit and apply and invite_edit, "bundled relay controls unavailable"
+        assert not edit_text(address_edit), "relay address was prefilled"
+        assert bool(token_edit) != embedded_token, "unexpected relay token field"
+        entered = address.removesuffix(":48443").strip("[]") if omit_port else address
+        set_edit_text(address_edit, entered)
+        if token_edit:
+            set_edit_text(token_edit, token)
         # Dispatch the Apply command in this fixture window, regardless of which
         # of the two owned test windows currently has foreground focus.
         assert USER.PostMessageW(hwnd, 0x0111, 110, apply)
@@ -53,6 +57,7 @@ def main():
     parser.add_argument("--exe", required=True, type=Path)
     parser.add_argument("--relay", required=True)
     parser.add_argument("--token-file", required=True, type=Path)
+    parser.add_argument("--embedded-token", action="store_true")
     args = parser.parse_args()
     exe = args.exe.resolve(strict=True)
     token = args.token_file.read_text(encoding="ascii").strip()
@@ -63,9 +68,11 @@ def main():
         work = Path(directory)
         with (work / "diagnostic.txt").open("w", encoding="utf-8") as diagnostic:
             try:
-                first, first_window, first_invite = launch(exe, work, diagnostic, args.relay, token, "127.0.0.3")
+                first, first_window, first_invite = launch(exe, work, diagnostic, args.relay, token, "127.0.0.3",
+                    embedded_token=args.embedded_token, omit_port=True)
                 hosts.append(first)
-                second, second_window, second_invite = launch(exe, work, diagnostic, args.relay, token, "127.0.0.4")
+                second, second_window, second_invite = launch(exe, work, diagnostic, args.relay, token, "127.0.0.4",
+                    embedded_token=args.embedded_token)
                 hosts.append(second)
                 first_name = first_invite.split("|")[3]
                 second_name = second_invite.split("|")[3]

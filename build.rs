@@ -26,7 +26,7 @@ fn main() -> io::Result<()> {
         "WINREMOTE_CUA_PAYLOAD_DIR",
         "WINREMOTE_FRPC_PAYLOAD_DIR",
         "WINREMOTE_RELAY_CERT",
-        "WINREMOTE_RELAY_ADDRESS",
+        "WINREMOTE_RELAY_TOKEN_FILE",
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
@@ -74,26 +74,32 @@ fn main() -> io::Result<()> {
         gzip(&source, &output, "frpc.exe")?;
         track_copy(&source.join("LICENSE"), &output.join("frp-LICENSE"))?;
         let certificate = output.join("relay-cert.pem");
-        let address = match (
-            env::var("WINREMOTE_RELAY_ADDRESS").ok(),
-            env::var_os("WINREMOTE_RELAY_CERT"),
-        ) {
-            (Some(address), Some(cert)) => {
-                let address: std::net::SocketAddr = address.parse().map_err(io::Error::other)?;
-                track_copy(Path::new(&cert), &certificate)?;
-                address.to_string()
-            }
-            (None, None) => {
-                fs::write(&certificate, [])?;
-                String::new()
-            }
-            _ => {
+        let certificate_source = env::var_os("WINREMOTE_RELAY_CERT");
+        if let Some(cert) = &certificate_source {
+            track_copy(Path::new(cert), &certificate)?;
+        } else {
+            fs::write(&certificate, [])?;
+        }
+        let token_path = output.join("relay-token.txt");
+        if let Some(source) = env::var_os("WINREMOTE_RELAY_TOKEN_FILE") {
+            if certificate_source.is_none() || fs::metadata(&certificate)?.len() == 0 {
                 return Err(io::Error::other(
-                    "set both WINREMOTE_RELAY_ADDRESS and WINREMOTE_RELAY_CERT",
-                ))
+                    "Embedding a relay token requires WINREMOTE_RELAY_CERT",
+                ));
             }
-        };
-        println!("cargo:rustc-env=WINREMOTE_PINNED_RELAY={address}");
+            let source = Path::new(&source);
+            println!("cargo:rerun-if-changed={}", source.display());
+            let token = fs::read_to_string(source)?;
+            let token = token.trim();
+            if !(16..=128).contains(&token.len())
+                || !token.bytes().all(|byte| byte.is_ascii_graphic())
+            {
+                return Err(io::Error::other("Invalid relay token file"));
+            }
+            fs::write(&token_path, token)?;
+        } else {
+            fs::write(&token_path, [])?;
+        }
         println!("cargo:rustc-cfg=winremote_relay_embedded");
     }
     Ok(())
